@@ -498,7 +498,6 @@ class MainActivity : Activity() {
             imeOptions = EditorInfo.IME_ACTION_GO
             background = null
             setPadding(dp(4), 0, dp(4), 0)
-            selectAllOnFocus = false
             setOnEditorActionListener { _, actionId, _ ->
                 if (actionId == EditorInfo.IME_ACTION_GO || actionId == EditorInfo.IME_ACTION_DONE) {
                     openAddress()
@@ -1232,7 +1231,7 @@ class MainActivity : Activity() {
             setHintTextColor(secondaryText)
             setTextColor(primaryText)
             textSize = 13f
-            singleLine = true
+            setSingleLine(true)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
             background = rounded(surfaceColor, 11, dividerColor)
             setPadding(dp(12), 0, dp(12), 0)
