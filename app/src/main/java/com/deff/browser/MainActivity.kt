@@ -1,6 +1,7 @@
 package com.deff.browser
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.app.DownloadManager
 import android.content.Context
 import android.content.Intent
@@ -9,6 +10,9 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.Environment
 import android.view.Gravity
 import android.view.View
@@ -23,32 +27,38 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.speech.RecognizerIntent
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.PopupMenu
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONArray
 import java.io.ByteArrayInputStream
 import java.util.Locale
+import java.util.Date
+import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.concurrent.atomic.AtomicInteger
 
 class MainActivity : Activity() {
 
     // DEFF BROWSER — PALETA E ESTADO
-    private val backgroundColor = Color.rgb(7, 13, 25)
-    private val surfaceColor = Color.rgb(16, 27, 45)
-    private val surfaceRaised = Color.rgb(22, 36, 58)
-    private val accentBlue = Color.rgb(47, 112, 245)
-    private val accentCyan = Color.rgb(38, 210, 220)
+    private val backgroundColor = Color.rgb(15, 17, 21)
+    private val surfaceColor = Color.rgb(26, 29, 36)
+    private val surfaceRaised = Color.rgb(34, 38, 47)
+    private val accentBlue = Color.rgb(45, 125, 255)
+    private val accentCyan = Color.rgb(45, 125, 255)
     private val primaryText = Color.rgb(244, 247, 252)
-    private val secondaryText = Color.rgb(151, 169, 192)
-    private val dividerColor = Color.rgb(39, 55, 78)
+    private val secondaryText = Color.rgb(154, 160, 174)
+    private val dividerColor = Color.rgb(55, 59, 69)
 
     private lateinit var root: LinearLayout
     private lateinit var content: FrameLayout
+    private lateinit var pageProgress: ProgressBar
     private lateinit var addressBar: EditText
     private lateinit var tabsButton: TextView
     private lateinit var menuButton: TextView
@@ -57,13 +67,23 @@ class MainActivity : Activity() {
     private val tabs = mutableListOf<WebView>()
     private var activeTabIndex = 0
     private var currentScreen = "home"
+    private var captureFilter = "Todos"
+    private var toolbarAtBottom = false
+    private var readerOriginalUrl: String? = null
+    private var customVideoView: View? = null
+    private var customVideoCallback: WebChromeClient.CustomViewCallback? = null
+    private var originalSystemUiVisibility = 0
+    private var webTextZoom = 100
 
     private val history = mutableListOf<String>()
+    private val historyTimestamps = mutableMapOf<String, Long>()
     private val favorites = mutableListOf<String>()
     private val capturedMedia = mutableListOf<MediaItem>()
     private val downloadIds = mutableListOf<Long>()
     private val customBlockedHosts = java.util.concurrent.ConcurrentSkipListSet<String>()
+    private val customJavaScriptBlockedHosts = java.util.concurrent.ConcurrentSkipListSet<String>()
     private val blockedRequestCount = AtomicInteger(0)
+    private val blockedCountsByDay = java.util.concurrent.ConcurrentHashMap<String, AtomicInteger>()
 
     @Volatile private var blockPopups = true
     @Volatile private var blockAdsAndTrackers = true
@@ -83,8 +103,49 @@ class MainActivity : Activity() {
         val title: String,
         val status: Int,
         val reason: Int,
-        val mimeType: String?
+        val mimeType: String?,
+        val downloadedBytes: Long,
+        val totalBytes: Long,
+        val sourceUri: String?
     )
+
+    private data class DownloadRowView(
+        val id: Long,
+        val status: TextView,
+        val progress: ProgressBar
+    )
+
+    private val downloadSamples = mutableMapOf<Long, Pair<Long, Long>>()
+    private val downloadRows = mutableListOf<DownloadRowView>()
+    private val downloadUiHandler = Handler(Looper.getMainLooper())
+    private val downloadUiRefresh = object : Runnable {
+        override fun run() {
+            if (currentScreen != "downloads") return
+            var hasActiveDownloads = false
+            var needsRebuild = false
+            downloadRows.toList().forEach { row ->
+                val info = getDownloadInfo(row.id)
+                if (info == null) {
+                    row.status.text = "Transferência já não disponível"
+                    row.progress.progress = 0
+                } else {
+                    row.status.text = downloadStatus(info)
+                    row.progress.progress = if (info.totalBytes > 0L) {
+                        ((info.downloadedBytes * 100L) / info.totalBytes).toInt().coerceIn(0, 100)
+                    } else 0
+                    if (info.status == DownloadManager.STATUS_RUNNING ||
+                        info.status == DownloadManager.STATUS_PENDING ||
+                        info.status == DownloadManager.STATUS_PAUSED
+                    ) hasActiveDownloads = true
+                    else needsRebuild = true
+                }
+            }
+            if (needsRebuild) showDownloadsInfo()
+            else if (hasActiveDownloads) downloadUiHandler.postDelayed(this, 1200L)
+        }
+    }
+
+    private val requestVoiceSearch = 2401
 
     private val defaultBlockedHosts = setOf(
         "doubleclick.net",
@@ -202,13 +263,35 @@ class MainActivity : Activity() {
 
     // PERSISTÊNCIA
     private fun loadSavedState() {
+        toolbarAtBottom = preferences.getBoolean("toolbar_bottom", false)
         blockPopups = preferences.getBoolean("block_popups", true)
         blockAdsAndTrackers = preferences.getBoolean("block_ads_trackers", true)
         blockedRequestCount.set(preferences.getInt("blocked_requests", 0))
+        try {
+            val daily = org.json.JSONObject(preferences.getString("blocked_daily", "{}") ?: "{}")
+            val keys = daily.keys()
+            while (keys.hasNext()) {
+                val day = keys.next()
+                val count = daily.optInt(day, 0)
+                if (count > 0) blockedCountsByDay[day] = AtomicInteger(count)
+            }
+        } catch (_: Exception) { }
         history.addAll(readStringList("history"))
+        val historyTimestampJson = preferences.getString("history_timestamps", "{}") ?: "{}"
+        try {
+            val timestampObject = org.json.JSONObject(historyTimestampJson)
+            val keys = timestampObject.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val timestamp = timestampObject.optLong(key, 0L)
+                if (timestamp > 0L && history.contains(key)) historyTimestamps[key] = timestamp
+            }
+        } catch (_: Exception) { }
         favorites.addAll(readStringList("favorites"))
         downloadIds.addAll(readLongList("downloads"))
         customBlockedHosts.addAll(readStringList("custom_blocked_hosts"))
+        customJavaScriptBlockedHosts.addAll(readStringList("custom_js_blocked_hosts"))
+        webTextZoom = preferences.getInt("web_text_zoom", 100).coerceIn(70, 150)
 
         val mediaJson = preferences.getString("captured_media", "[]") ?: "[]"
         try {
@@ -412,6 +495,7 @@ class MainActivity : Activity() {
 
     private fun showPanel(view: View, screen: String) {
         currentScreen = screen
+        if (::pageProgress.isInitialized && screen != "web") pageProgress.visibility = View.GONE
         content.removeAllViews()
         content.addView(view, FrameLayout.LayoutParams(-1, -1))
     }
@@ -470,8 +554,6 @@ class MainActivity : Activity() {
             setOnClickListener { showMainMenu(it) }
         }
         header.addView(menuButton, LinearLayout.LayoutParams(dp(34), dp(40)))
-        root.addView(header)
-
         val addressRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -517,10 +599,26 @@ class MainActivity : Activity() {
         }
         addressShell.addView(refresh, LinearLayout.LayoutParams(dp(34), dp(40)))
         addressRow.addView(addressShell, LinearLayout.LayoutParams(0, dp(48), 1f))
-        root.addView(addressRow)
-
+        pageProgress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progress = 0
+            visibility = View.GONE
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                progressTintList = android.content.res.ColorStateList.valueOf(accentBlue)
+            }
+        }
         content = FrameLayout(this).apply { setBackgroundColor(backgroundColor) }
-        root.addView(content, LinearLayout.LayoutParams(-1, 0, 1f))
+        if (toolbarAtBottom) {
+            root.addView(content, LinearLayout.LayoutParams(-1, 0, 1f))
+            root.addView(header)
+            root.addView(addressRow)
+            root.addView(pageProgress, LinearLayout.LayoutParams(-1, dp(3)))
+        } else {
+            root.addView(header)
+            root.addView(addressRow)
+            root.addView(pageProgress, LinearLayout.LayoutParams(-1, dp(3)))
+            root.addView(content, LinearLayout.LayoutParams(-1, 0, 1f))
+        }
         setContentView(root)
     }
 
@@ -536,14 +634,30 @@ class MainActivity : Activity() {
             javaScriptCanOpenWindowsAutomatically = false
             setSupportMultipleWindows(true)
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            mediaPlaybackRequiresUserGesture = true
+            textZoom = webTextZoom
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) safeBrowsingEnabled = true
         }
+        CookieManager.getInstance().setAcceptThirdPartyCookies(browserView, true)
 
         browserView.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(
                 view: WebView?,
                 request: WebResourceRequest?
             ): Boolean {
-                val url = request?.url?.toString() ?: return false
+                val target = request?.url ?: return false
+                val url = target.toString()
+                val scheme = target.scheme?.lowercase(Locale.ROOT).orEmpty()
+                if (scheme != "http" && scheme != "https") {
+                    if (scheme in setOf("mailto", "tel", "sms", "geo")) {
+                        try { startActivity(Intent(Intent.ACTION_VIEW, target)) }
+                        catch (_: Exception) { showMessage("Não existe uma aplicação compatível para este endereço.") }
+                    }
+                    return true
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && request.isForMainFrame) {
+                    view?.settings?.javaScriptEnabled = !isJavaScriptBlocked(url)
+                }
                 if (blockAdsAndTrackers && isBlockedHost(url)) {
                     recordBlockedRequest()
                     return true
@@ -570,12 +684,43 @@ class MainActivity : Activity() {
                 return null
             }
 
+            override fun onReceivedError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                error: android.webkit.WebResourceError?
+            ) {
+                super.onReceivedError(view, request, error)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && request?.isForMainFrame == true && view === webView) {
+                    showNetworkError(request.url.toString())
+                }
+            }
+
+            @Suppress("DEPRECATION")
+            override fun onReceivedError(
+                view: WebView?,
+                errorCode: Int,
+                description: String?,
+                failingUrl: String?
+            ) {
+                super.onReceivedError(view, errorCode, description, failingUrl)
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N && view === webView &&
+                    !failingUrl.isNullOrBlank() && failingUrl == view.url
+                ) {
+                    showNetworkError(failingUrl)
+                }
+            }
+
             override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                 super.onPageStarted(view, url, favicon)
                 if (!url.isNullOrBlank() && blockAdsAndTrackers && isBlockedHost(url)) {
                     view?.stopLoading()
                     recordBlockedRequest()
                     return
+                }
+                if (!url.isNullOrBlank()) view?.settings?.javaScriptEnabled = !isJavaScriptBlocked(url)
+                if (view === webView && currentScreen == "web" && ::pageProgress.isInitialized) {
+                    pageProgress.progress = 0
+                    pageProgress.visibility = View.VISIBLE
                 }
                 if (view === webView && currentScreen == "web" && !url.isNullOrBlank()) {
                     addressBar.setText(url)
@@ -587,9 +732,15 @@ class MainActivity : Activity() {
                 if (!url.isNullOrBlank() &&
                     (url.startsWith("https://") || url.startsWith("http://"))
                 ) {
-                    rememberHistory(url)
-                    view?.let { capturePageMedia(it) }
-                    if (blockPopups) view?.evaluateJavascript(popupGuardScript, null)
+                    if (readerOriginalUrl == null) {
+                        rememberHistory(url)
+                        view?.let { capturePageMedia(it) }
+                        if (blockPopups) view?.evaluateJavascript(popupGuardScript, null)
+                    }
+                }
+                if (view === webView && ::pageProgress.isInitialized) {
+                    pageProgress.progress = 100
+                    pageProgress.visibility = View.GONE
                 }
                 if (view === webView && currentScreen == "web" && !url.isNullOrBlank()) {
                     addressBar.setText(url)
@@ -599,6 +750,41 @@ class MainActivity : Activity() {
         }
 
         browserView.webChromeClient = object : WebChromeClient() {
+            override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                super.onProgressChanged(view, newProgress)
+                if (view === webView && currentScreen == "web" && ::pageProgress.isInitialized) {
+                    pageProgress.progress = newProgress.coerceIn(0, 100)
+                    pageProgress.visibility = if (newProgress >= 100) View.GONE else View.VISIBLE
+                }
+            }
+
+            override fun onShowCustomView(view: View?, callback: WebChromeClient.CustomViewCallback?) {
+                if (view == null) return
+                if (customVideoView != null) {
+                    callback?.onCustomViewHidden()
+                    return
+                }
+                val decor = window.decorView as? FrameLayout
+                if (decor == null) {
+                    callback?.onCustomViewHidden()
+                    return
+                }
+                originalSystemUiVisibility = decor.systemUiVisibility
+                customVideoView = view
+                customVideoCallback = callback
+                decor.addView(view, FrameLayout.LayoutParams(-1, -1))
+                decor.systemUiVisibility = (
+                    View.SYSTEM_UI_FLAG_FULLSCREEN or
+                    View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                    View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
+                    View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                )
+            }
+
+            override fun onHideCustomView() {
+                hideCustomVideo()
+            }
+
             override fun onCreateWindow(
                 view: WebView?,
                 isDialog: Boolean,
@@ -684,35 +870,54 @@ class MainActivity : Activity() {
 
     private fun showTabs() {
         val page = pageContainer()
-        addPageHeading(page, "Separadores", "Escolhe uma página aberta ou cria uma nova.")
+        addPageHeading(page, "Abas", "As páginas abertas ficam organizadas aqui.")
+        val grid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         tabs.forEachIndexed { index, tab ->
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, dp(12), 0, dp(12))
+            if (index % 2 == 0) {
+                val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.TOP }
+                grid.addView(row, LinearLayout.LayoutParams(-1, -2))
             }
-            val labels = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-            val title = tab.title?.takeIf { it.isNotBlank() } ?: "Novo separador"
-            labels.addView(text(title, 14f, primaryText, true))
-            labels.addView(text(tab.url ?: "Página inicial", 11f, secondaryText).apply {
-                maxLines = 1
-                ellipsize = android.text.TextUtils.TruncateAt.END
-                setPadding(0, dp(4), 0, 0)
-            })
-            row.addView(labels, LinearLayout.LayoutParams(0, -2, 1f))
+            val row = grid.getChildAt(grid.childCount - 1) as LinearLayout
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = rounded(if (index == activeTabIndex) Color.rgb(31, 48, 73) else surfaceColor, 16,
+                    if (index == activeTabIndex) accentBlue else dividerColor)
+                setPadding(dp(12), dp(12), dp(12), dp(12))
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { selectTab(index) }
+            }
+            val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            top.addView(text("▣", 20f, accentCyan, true), LinearLayout.LayoutParams(0, dp(28), 1f))
             val close = text("×", 22f, secondaryText, true).apply {
                 gravity = Gravity.CENTER
-                setOnClickListener {
-                    closeTab(index)
-                    showTabs()
-                }
+                setOnClickListener { closeTab(index); showTabs() }
             }
-            row.addView(close, LinearLayout.LayoutParams(dp(40), dp(42)))
-            row.setOnClickListener { selectTab(index) }
-            page.addView(row)
-            addDivider(page)
+            top.addView(close, LinearLayout.LayoutParams(dp(32), dp(32)))
+            card.addView(top)
+            card.addView(text(tab.title?.takeIf { it.isNotBlank() } ?: "Novo separador", 13f, primaryText, true).apply {
+                maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END
+                setPadding(0, dp(9), 0, dp(5))
+            })
+            val domain = try { Uri.parse(tab.url ?: "").host ?: "Página inicial" } catch (_: Exception) { "Página inicial" }
+            card.addView(text(domain, 10f, secondaryText).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
+            row.addView(card, LinearLayout.LayoutParams(0, dp(132), 1f).apply {
+                if (index % 2 == 0) marginEnd = dp(7) else marginStart = dp(7)
+                bottomMargin = dp(12)
+            })
         }
-        addActionRow(page, "Novo separador", "Abrir uma nova página", "+") { addNewTab() }
+        if (tabs.size % 2 != 0) {
+            val row = grid.getChildAt(grid.childCount - 1) as LinearLayout
+            row.addView(View(this), LinearLayout.LayoutParams(0, dp(132), 1f).apply { marginStart = dp(7) })
+        }
+        page.addView(grid)
+        val newTab = text("＋  Novo separador", 14f, Color.WHITE, true).apply {
+            gravity = Gravity.CENTER
+            background = rounded(accentBlue, 14)
+            setPadding(dp(14), dp(15), dp(14), dp(15))
+            setOnClickListener { addNewTab() }
+        }
+        page.addView(newTab, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
         scrollPanel(page, "tabs")
     }
 
@@ -720,14 +925,25 @@ class MainActivity : Activity() {
     private fun recordBlockedRequest() {
         val count = blockedRequestCount.incrementAndGet()
         preferences.edit().putInt("blocked_requests", count).apply()
+        val day = SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).format(Date())
+        val cutoff = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -6) }.timeInMillis
+        val cutoffKey = SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).format(Date(cutoff))
+        synchronized(blockedCountsByDay) {
+            val dailyCount = blockedCountsByDay[day] ?: AtomicInteger(0).also { blockedCountsByDay[day] = it }
+            dailyCount.incrementAndGet()
+            val iterator = blockedCountsByDay.keys.iterator()
+            while (iterator.hasNext()) if (iterator.next() < cutoffKey) iterator.remove()
+            val daily = org.json.JSONObject()
+            blockedCountsByDay.toSortedMap().forEach { (date, value) -> daily.put(date, value.get()) }
+            preferences.edit().putString("blocked_daily", daily.toString()).apply()
+        }
     }
 
     private fun isBlockedHost(rawUrl: String): Boolean {
         return try {
             val host = Uri.parse(rawUrl).host?.lowercase(Locale.ROOT)?.trimEnd('.') ?: return false
-            (defaultBlockedHosts + customBlockedHosts).any { blocked ->
-                host == blocked || host.endsWith(".$blocked")
-            }
+            defaultBlockedHosts.any { blocked -> host == blocked || host.endsWith(".$blocked") } ||
+                customBlockedHosts.any { blocked -> host == blocked || host.endsWith(".$blocked") }
         } catch (_: Exception) {
             false
         }
@@ -757,6 +973,31 @@ class MainActivity : Activity() {
         showProtection()
     }
 
+    private fun isJavaScriptBlocked(rawUrl: String): Boolean {
+        return try {
+            val host = Uri.parse(rawUrl).host?.lowercase(Locale.ROOT)?.trimEnd('.') ?: return false
+            customJavaScriptBlockedHosts.any { blocked -> host == blocked || host.endsWith(".$blocked") }
+        } catch (_: Exception) { false }
+    }
+
+    private fun addCustomJavaScriptBlockedHost(rawHost: String) {
+        val host = rawHost.trim().lowercase(Locale.ROOT)
+            .removePrefix("https://").removePrefix("http://")
+            .substringBefore('/').substringBefore(':').removePrefix("www.").trimEnd('.')
+        val valid = Regex("^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\\.[a-z]{2,}$")
+        if (!valid.matches(host) || host.contains("..")) {
+            showMessage("Insere um domínio válido, por exemplo site.exemplo.com.")
+            return
+        }
+        if (!customJavaScriptBlockedHosts.add(host)) {
+            showMessage("Esse domínio já está na lista de JavaScript bloqueado.")
+            return
+        }
+        saveStringList("custom_js_blocked_hosts", customJavaScriptBlockedHosts)
+        showMessage("JavaScript será desativado neste domínio quando a página for carregada.")
+        showProtection()
+    }
+
     private fun installPopupProtection(view: WebView) {
         if (blockPopups) view.evaluateJavascript(popupGuardScript, null)
     }
@@ -778,6 +1019,8 @@ class MainActivity : Activity() {
             showMessage("Este domínio está bloqueado pela proteção do Deff Browser.")
             return
         }
+        readerOriginalUrl = null
+        webView.settings.javaScriptEnabled = !isJavaScriptBlocked(url)
         attachActiveWebView()
         currentScreen = "web"
         addressBar.setText(url)
@@ -791,116 +1034,192 @@ class MainActivity : Activity() {
         currentScreen = "web"
     }
 
+    private fun showNetworkError(failedUrl: String) {
+        if (::pageProgress.isInitialized) pageProgress.visibility = View.GONE
+        val page = pageContainer().apply { gravity = Gravity.CENTER }
+        page.addView(text("Sem ligação ou página indisponível", 19f, primaryText, true).apply {
+            gravity = Gravity.CENTER
+        })
+        page.addView(text("Não foi possível carregar este endereço. Verifica a ligação e tenta novamente.", 12f, secondaryText).apply {
+            gravity = Gravity.CENTER
+            setPadding(0, dp(12), 0, dp(22))
+        })
+        val retry = text("TENTAR NOVAMENTE", 12f, Color.WHITE, true).apply {
+            gravity = Gravity.CENTER
+            background = rounded(accentBlue, 12)
+            setPadding(dp(18), dp(13), dp(18), dp(13))
+            setOnClickListener { loadPage(failedUrl) }
+        }
+        page.addView(retry, LinearLayout.LayoutParams(-1, -2))
+        val home = text("PÁGINA INICIAL", 11f, accentCyan, true).apply {
+            gravity = Gravity.CENTER
+            setPadding(0, dp(18), 0, dp(10))
+            setOnClickListener { showHome() }
+        }
+        page.addView(home, LinearLayout.LayoutParams(-1, -2))
+        showPanel(page, "error")
+        addressBar.setText(failedUrl)
+    }
+
     private fun showHome() {
         val scroll = ScrollView(this).apply { isFillViewport = true }
         val page = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(24), dp(54), dp(24), dp(30))
+            setPadding(dp(20), dp(30), dp(20), dp(28))
         }
-
-        val mark = text("D", 36f, Color.WHITE, true).apply {
+        val mark = text("D", 29f, Color.WHITE, true).apply {
             gravity = Gravity.CENTER
-            background = GradientDrawable(
-                GradientDrawable.Orientation.TL_BR,
-                intArrayOf(accentBlue, Color.rgb(17, 166, 194))
-            ).apply { cornerRadius = dp(23).toFloat() }
+            background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                intArrayOf(accentBlue, Color.rgb(22, 185, 205))).apply { cornerRadius = dp(18).toFloat() }
         }
-        page.addView(mark, LinearLayout.LayoutParams(dp(76), dp(76)))
-        page.addView(text("Deff Browser", 25f, primaryText, true).apply {
-            gravity = Gravity.CENTER
-            setPadding(0, dp(18), 0, dp(7))
+        page.addView(mark, LinearLayout.LayoutParams(dp(58), dp(58)))
+        page.addView(text("Deff Browser", 22f, primaryText, true).apply {
+            gravity = Gravity.CENTER; setPadding(0, dp(12), 0, dp(4))
         })
-        page.addView(text("Navega com controlo.", 13f, secondaryText).apply {
-            gravity = Gravity.CENTER
-        })
+        page.addView(text("Navega com controlo.", 12f, secondaryText).apply { gravity = Gravity.CENTER })
 
-        page.addView(text("ACESSO RÁPIDO", 10f, accentCyan, true).apply {
-            letterSpacing = 0.14f
-            setPadding(0, dp(42), 0, dp(18))
-        })
+        val search = EditText(this).apply {
+            hint = "Pesquisar ou escrever endereço"
+            setHintTextColor(secondaryText); setTextColor(primaryText); textSize = 14f
+            setSingleLine(true); imeOptions = EditorInfo.IME_ACTION_GO
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            background = rounded(surfaceColor, 26, dividerColor)
+            setPadding(dp(18), 0, dp(16), 0)
+            setOnEditorActionListener { _, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_GO || actionId == EditorInfo.IME_ACTION_DONE) {
+                    addressBar.setText(text.toString()); openAddress(); true
+                } else false
+            }
+        }
+        page.addView(search, LinearLayout.LayoutParams(-1, dp(54)).apply { topMargin = dp(27) })
+        page.addView(text("ATALHOS", 10f, secondaryText, true).apply {
+            letterSpacing = .12f; setPadding(dp(2), dp(28), 0, dp(12))
+        }, LinearLayout.LayoutParams(-1, -2))
 
         val shortcuts = listOf(
             Triple("G", "Google", "https://www.google.com"),
             Triple("▶", "YouTube", "https://www.youtube.com"),
             Triple("W", "Wikipedia", "https://www.wikipedia.org"),
-            Triple("D", "DuckDuckGo", "https://duckduckgo.com")
+            Triple("D", "DuckDuckGo", "https://duckduckgo.com"),
+            Triple("f", "Facebook", "https://www.facebook.com"),
+            Triple("♪", "TikTok", "https://www.tiktok.com"),
+            Triple("◎", "Instagram", "https://www.instagram.com"),
+            Triple("X", "X", "https://x.com")
         )
         shortcuts.chunked(2).forEach { pair ->
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER
-            }
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             pair.forEach { item ->
-                val shortcut = LinearLayout(this).apply {
-                    orientation = LinearLayout.VERTICAL
-                    gravity = Gravity.CENTER
-                    setPadding(dp(12), dp(10), dp(12), dp(10))
-                    isClickable = true
-                    isFocusable = true
+                val tile = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                    background = rounded(surfaceColor, 14, dividerColor)
+                    setPadding(dp(12), dp(13), dp(8), dp(13))
+                    isClickable = true; isFocusable = true
                     setOnClickListener { loadPage(item.third) }
                 }
-                val symbol = text(item.first, 19f, primaryText, true).apply {
-                    gravity = Gravity.CENTER
-                    background = rounded(surfaceRaised, 17, dividerColor)
-                }
-                shortcut.addView(symbol, LinearLayout.LayoutParams(dp(54), dp(54)))
-                shortcut.addView(text(item.second, 11f, secondaryText, true).apply {
-                    gravity = Gravity.CENTER
-                    setPadding(0, dp(8), 0, 0)
+                tile.addView(text(item.first, 17f, accentCyan, true).apply { gravity = Gravity.CENTER },
+                    LinearLayout.LayoutParams(dp(28), dp(28)))
+                tile.addView(text(item.second, 12f, primaryText, true).apply {
+                    maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
+                    setPadding(dp(7), 0, 0, 0)
+                }, LinearLayout.LayoutParams(0, -2, 1f))
+                row.addView(tile, LinearLayout.LayoutParams(0, dp(58), 1f).apply {
+                    if (item == pair[0]) marginEnd = dp(6) else marginStart = dp(6)
+                    bottomMargin = dp(10)
                 })
-                row.addView(shortcut, LinearLayout.LayoutParams(0, -2, 1f))
             }
-            if (pair.size == 1) row.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
-            page.addView(row, LinearLayout.LayoutParams(-1, -2))
+            page.addView(row)
         }
 
-        val status = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = rounded(surfaceColor, 14, dividerColor)
-            setPadding(dp(14), dp(13), dp(14), dp(13))
+        if (history.isNotEmpty()) {
+            page.addView(text("PÁGINAS RECENTES", 10f, secondaryText, true).apply {
+                setPadding(dp(2), dp(18), 0, dp(9)); letterSpacing = .1f
+            })
+            history.takeLast(3).asReversed().forEach { url ->
+                val domain = try { Uri.parse(url).host ?: url } catch (_: Exception) { url }
+                addActionRow(page, domain, url, "↗") { loadPage(url) }
+            }
         }
-        status.addView(text("PROTEÇÃO DO NAVEGADOR", 10f, accentCyan, true))
-        status.addView(text(
-            "Pop-ups ${if (blockPopups) "bloqueados" else "permitidos"}  ·  " +
-                "Filtros ${if (blockAdsAndTrackers) "ativos" else "inativos"}",
-            12f,
-            secondaryText
-        ).apply { setPadding(0, dp(6), 0, 0) })
-        page.addView(status, LinearLayout.LayoutParams(-1, -2).apply {
-            topMargin = dp(35)
-        })
 
-        page.addView(text("As páginas abertas e os conteúdos detetados ficam no menu ⋮.", 11f, secondaryText).apply {
-            gravity = Gravity.CENTER
-            setPadding(0, dp(22), 0, 0)
-        })
-
+        val protection = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; background = rounded(surfaceColor, 16, dividerColor)
+            setPadding(dp(15), dp(14), dp(15), dp(14)); isClickable = true
+            setOnClickListener { showProtection() }
+        }
+        protection.addView(text("盾  Proteção ativa", 13f, primaryText, true))
+        protection.addView(text("Pop-ups ${if (blockPopups) "bloqueados" else "permitidos"}  ·  Filtros ${if (blockAdsAndTrackers) "ativos" else "inativos"}",
+            11f, secondaryText).apply { setPadding(0, dp(6), 0, 0) })
+        page.addView(protection, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(20) })
         scroll.addView(page)
         showPanel(scroll, "home")
         addressBar.setText("")
     }
 
+    private fun cleanHistoryUrl(rawUrl: String): String {
+        return try {
+            val uri = Uri.parse(rawUrl)
+            val trackingKeys = setOf("gclid", "dclid", "fbclid", "_ga", "_gl", "mc_cid", "mc_eid", "igshid", "si")
+            val builder = uri.buildUpon().clearQuery()
+            uri.queryParameterNames.forEach { key ->
+                val normalized = key.lowercase(Locale.ROOT)
+                if (!normalized.startsWith("utm_") && normalized !in trackingKeys) {
+                    uri.getQueryParameters(key).forEach { value -> builder.appendQueryParameter(key, value) }
+                }
+            }
+            builder.build().toString()
+        } catch (_: Exception) { rawUrl }
+    }
+
+    private fun saveHistoryTimestamps() {
+        val obj = org.json.JSONObject()
+        historyTimestamps.forEach { (url, timestamp) -> obj.put(url, timestamp) }
+        preferences.edit().putString("history_timestamps", obj.toString()).apply()
+    }
+
     private fun rememberHistory(url: String) {
         if (url.startsWith("about:")) return
-        history.remove(url)
-        history.add(url)
-        while (history.size > 250) history.removeAt(0)
+        val cleanUrl = cleanHistoryUrl(url)
+        history.remove(cleanUrl)
+        history.add(cleanUrl)
+        historyTimestamps[cleanUrl] = System.currentTimeMillis()
+        while (history.size > 250) {
+            val removed = history.removeAt(0)
+            historyTimestamps.remove(removed)
+        }
         saveStringList("history", history)
+        saveHistoryTimestamps()
+    }
+
+    private fun historyDateLabel(timestamp: Long?): String {
+        if (timestamp == null) return "Data não registada"
+        val dateFormatter = SimpleDateFormat("yyyyMMdd", Locale.getDefault())
+        val day = dateFormatter.format(Date(timestamp))
+        val today = dateFormatter.format(Date())
+        val yesterdayCalendar = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -1) }
+        val yesterday = dateFormatter.format(yesterdayCalendar.time)
+        return when (day) {
+            today -> "Hoje"
+            yesterday -> "Ontem"
+            else -> SimpleDateFormat("dd 'de' MMMM 'de' yyyy", Locale.getDefault()).format(Date(timestamp))
+        }
     }
 
     // MENU PRINCIPAL
     private fun showMainMenu(anchor: View) {
         val popup = PopupMenu(this, anchor)
-        val options = listOf(
+        val options = mutableListOf(
             "Página inicial",
             "Novo separador",
-            "Separadores (${tabs.size})",
+            "Abas (${tabs.size})",
             "Voltar",
             "Avançar",
             "Atualizar página",
             "Partilhar página",
             "Adicionar aos favoritos",
+            "Pesquisa por voz",
+            "Pesquisa por imagens",
+            "Modo de leitura",
+            "Traduzir página",
             "Histórico",
             "Favoritos",
             "Transferências",
@@ -909,12 +1228,13 @@ class MainActivity : Activity() {
             "Definições",
             "Sobre o Deff Browser"
         )
+        if (readerOriginalUrl != null) options.add(options.indexOf("Traduzir página") + 1, "Sair do modo de leitura")
         options.forEach { popup.menu.add(it) }
         popup.setOnMenuItemClickListener { item ->
             when (item.title.toString()) {
                 "Página inicial" -> showHome()
                 "Novo separador" -> addNewTab()
-                "Separadores (${tabs.size})" -> showTabs()
+                "Abas (${tabs.size})" -> showTabs()
                 "Voltar" -> {
                     if (webView.canGoBack()) webView.goBack() else showHome()
                 }
@@ -922,6 +1242,11 @@ class MainActivity : Activity() {
                 "Atualizar página" -> if (webView.url != null) webView.reload() else showHome()
                 "Partilhar página" -> shareCurrentPage()
                 "Adicionar aos favoritos" -> addFavorite()
+                "Pesquisa por voz" -> startVoiceSearch()
+                "Pesquisa por imagens" -> showImageSearchDialog()
+                "Modo de leitura" -> activateReaderMode()
+                "Traduzir página" -> translateCurrentPage()
+                "Sair do modo de leitura" -> exitReaderMode()
                 "Histórico" -> showSimpleList("Histórico", history)
                 "Favoritos" -> showSimpleList("Favoritos", favorites)
                 "Transferências" -> showDownloadsInfo()
@@ -933,6 +1258,118 @@ class MainActivity : Activity() {
             true
         }
         popup.show()
+    }
+
+    private fun startVoiceSearch() {
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "pt-PT")
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "Diz o que queres pesquisar")
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+        }
+        try {
+            startActivityForResult(intent, requestVoiceSearch)
+        } catch (_: Exception) {
+            showMessage("A pesquisa por voz não está disponível neste dispositivo.")
+        }
+    }
+
+    private fun showImageSearchDialog() {
+        val input = EditText(this).apply {
+            hint = "O que queres encontrar?"
+            setHintTextColor(secondaryText)
+            setTextColor(primaryText)
+            setSingleLine(true)
+            inputType = InputType.TYPE_CLASS_TEXT
+            background = rounded(surfaceColor, 11, dividerColor)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Pesquisar imagens")
+            .setView(input)
+            .setNegativeButton("Cancelar", null)
+            .setPositiveButton("Pesquisar") { _, _ ->
+                val query = input.text.toString().trim()
+                if (query.isNotEmpty()) loadPage("https://www.google.com/search?tbm=isch&q=${Uri.encode(query)}")
+            }
+            .show()
+    }
+
+    private fun translateCurrentPage() {
+        val url = webView.url
+        if (url.isNullOrBlank() || !(url.startsWith("https://") || url.startsWith("http://"))) {
+            showMessage("Abre primeiro uma página para traduzir.")
+            return
+        }
+        loadPage("https://translate.google.com/translate?sl=auto&tl=pt&u=${Uri.encode(url)}")
+    }
+
+    private fun activateReaderMode() {
+        val source = webView.url
+        if (source.isNullOrBlank() || !(source.startsWith("https://") || source.startsWith("http://"))) {
+            showMessage("Abre uma página web antes de ativar a leitura.")
+            return
+        }
+        readerOriginalUrl = source
+        val script = """(function(){var root=document.querySelector('article')||document.querySelector('main')||document.body;return JSON.stringify({title:document.title||location.hostname,text:(root.innerText||root.textContent||'').trim().slice(0,100000)});})()"""
+        webView.evaluateJavascript(script) { result ->
+            try {
+                val decoded = org.json.JSONTokener(result ?: "\"\"").nextValue() as? String
+                    ?: throw IllegalStateException("Conteúdo vazio")
+                val content = org.json.JSONObject(decoded)
+                val title = content.optString("title", "Modo de leitura")
+                val rawText = content.optString("text", "")
+                if (rawText.isBlank()) {
+                    readerOriginalUrl = null
+                    showMessage("Não foi possível extrair o texto desta página.")
+                    return@evaluateJavascript
+                }
+                val paragraphs = rawText.split(Regex("\n{2,}"))
+                    .filter { it.isNotBlank() }
+                    .joinToString("") { "<p>${htmlEscape(it).replace("\n", "<br>")}</p>" }
+                val html = """<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><meta charset="utf-8"><title>${htmlEscape(title)}</title><style>body{margin:0;background:#0f1115;color:#f4f7fc;font:18px/1.75 sans-serif}main{max-width:760px;margin:0 auto;padding:28px 22px 60px}h1{font-size:28px;line-height:1.25;color:#fff}p{margin:0 0 1.35em}small{color:#9aa0ae}</style></head><body><main><small>DEFF BROWSER · MODO DE LEITURA</small><h1>${htmlEscape(title)}</h1>$paragraphs</main></body></html>"""
+                webView.loadDataWithBaseURL(source, html, "text/html", "UTF-8", null)
+                currentScreen = "web"
+                addressBar.setText(source)
+            } catch (_: Exception) {
+                readerOriginalUrl = null
+                showMessage("Não foi possível ativar o modo de leitura nesta página.")
+            }
+        }
+    }
+
+    private fun htmlEscape(value: String): String = value
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace("\"", "&quot;")
+        .replace("'", "&#39;")
+
+    private fun exitReaderMode() {
+        val original = readerOriginalUrl ?: return
+        readerOriginalUrl = null
+        loadPage(original)
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == requestVoiceSearch && resultCode == RESULT_OK) {
+            val spoken = data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+            if (!spoken.isNullOrBlank()) {
+                addressBar.setText(spoken)
+                openAddress()
+            } else showMessage("Não foi possível reconhecer a pesquisa.")
+        }
+    }
+
+    private fun hideCustomVideo() {
+        val view = customVideoView ?: return
+        (view.parent as? ViewGroup)?.removeView(view)
+        customVideoView = null
+        val callback = customVideoCallback
+        customVideoCallback = null
+        window.decorView.systemUiVisibility = originalSystemUiVisibility
+        callback?.onCustomViewHidden()
     }
 
     private fun shareCurrentPage() {
@@ -969,16 +1406,37 @@ class MainActivity : Activity() {
         addPageHeading(page, title, if (items.isEmpty()) "Ainda não existem elementos guardados." else "Seleciona um endereço para o abrir.")
         if (items.isEmpty()) {
             page.addView(text("Esta lista está vazia.", 13f, secondaryText))
+        } else if (title == "Histórico") {
+            val groups = linkedMapOf<String, MutableList<String>>()
+            items.asReversed().forEach { url ->
+                val label = historyDateLabel(historyTimestamps[url])
+                groups.getOrPut(label) { mutableListOf() }.add(url)
+            }
+            groups.forEach { (label, urls) ->
+                addSectionLabel(page, label)
+                urls.forEach { url ->
+                    val domain = try { Uri.parse(url).host ?: url } catch (_: Exception) { url }
+                    addActionRow(page, domain, url, "↗") { loadPage(url) }
+                }
+            }
+            addActionRow(page, "Limpar histórico", "Apagar todos os endereços visitados", "×") {
+                history.clear()
+                historyTimestamps.clear()
+                saveStringList("history", history)
+                saveHistoryTimestamps()
+                showSimpleList("Histórico", history)
+            }
         } else {
             items.asReversed().forEach { item ->
-                addActionRow(page, item, null, "↗") { loadPage(item) }
-            }
-        }
-        if (title == "Histórico" && items.isNotEmpty()) {
-            addActionRow(page, "Limpar histórico", "Apagar os endereços guardados", "×") {
-                history.clear()
-                saveStringList("history", history)
-                showSimpleList("Histórico", history)
+                val domain = try { Uri.parse(item).host ?: item } catch (_: Exception) { item }
+                addActionRow(page, domain, item, "↗") { loadPage(item) }
+                if (title == "Favoritos") {
+                    addActionRow(page, "Remover favorito", item, "×") {
+                        favorites.remove(item)
+                        saveStringList("favorites", favorites)
+                        showSimpleList("Favoritos", favorites)
+                    }
+                }
             }
         }
         scrollPanel(page, if (title == "Histórico") "history" else "favorites")
@@ -1043,40 +1501,100 @@ class MainActivity : Activity() {
 
     private fun showCaptureList() {
         val page = pageContainer()
-        addPageHeading(page, "Centro de capturas", "Ficheiros multimédia diretamente disponibilizados pelas páginas.")
-
-        if (capturedMedia.isEmpty()) {
-            page.addView(text("Ainda não foram detetados conteúdos. Abre uma página com imagens, áudio ou vídeo e volta a analisar.", 13f, secondaryText))
-        } else {
-            capturedMedia.asReversed().forEach { item ->
-                val row = LinearLayout(this).apply {
-                    orientation = LinearLayout.VERTICAL
-                    setPadding(0, dp(12), 0, dp(12))
-                }
-                row.addView(text("${item.kind}  ·  ${item.format.uppercase(Locale.ROOT)}", 13f, accentCyan, true))
-                row.addView(text(item.url, 11f, secondaryText).apply {
-                    setPadding(0, dp(5), 0, dp(9))
-                    maxLines = 2
-                    ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
-                })
-                val transfer = text("TRANSFERIR", 10f, primaryText, true).apply {
-                    gravity = Gravity.CENTER
-                    background = rounded(accentBlue, 9)
-                    setPadding(dp(13), dp(9), dp(13), dp(9))
-                    setOnClickListener {
-                        enqueueDownload(item.url, webView.settings.userAgentString, null, null, webView.url)
-                    }
-                }
-                row.addView(transfer, LinearLayout.LayoutParams(-2, -2))
-                page.addView(row)
-                addDivider(page)
+        addPageHeading(page, "Centro de capturas", "Imagens, vídeos e áudio encontrados nas páginas abertas.")
+        val filters = listOf("Todos", "Imagens", "Vídeos", "Áudio")
+        val filterRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        filters.forEach { filter ->
+            val chip = text(filter, 11f, if (captureFilter == filter) Color.WHITE else secondaryText, true).apply {
+                gravity = Gravity.CENTER
+                background = rounded(if (captureFilter == filter) accentBlue else surfaceColor, 18,
+                    if (captureFilter == filter) accentBlue else dividerColor)
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                setOnClickListener { captureFilter = filter; showCaptureList() }
             }
-            addActionRow(page, "Limpar capturas", "Remover os conteúdos detetados", "×") {
-                capturedMedia.clear()
-                saveCapturedMedia()
-                showCaptureList()
+            filterRow.addView(chip, LinearLayout.LayoutParams(0, dp(42), 1f).apply {
+                if (filter != filters.first()) marginStart = dp(5)
+            })
+        }
+        page.addView(filterRow)
+        val filtered = capturedMedia.asReversed().filter { item ->
+            when (captureFilter) {
+                "Imagens" -> item.kind == "Imagem"
+                "Vídeos" -> item.kind == "Vídeo"
+                "Áudio" -> item.kind == "Música"
+                else -> true
             }
         }
+        if (filtered.isEmpty()) {
+            val empty = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
+                background = rounded(surfaceColor, 16, dividerColor)
+                setPadding(dp(18), dp(28), dp(18), dp(28))
+            }
+            empty.addView(text("▧", 34f, accentCyan, true).apply { gravity = Gravity.CENTER })
+            empty.addView(text(if (capturedMedia.isEmpty()) "Ainda sem capturas" else "Sem resultados neste filtro", 15f, primaryText, true).apply {
+                gravity = Gravity.CENTER; setPadding(0, dp(12), 0, dp(6))
+            })
+            empty.addView(text("Abre uma página com multimédia e toca em analisar para procurar ficheiros disponíveis.",
+                11f, secondaryText).apply { gravity = Gravity.CENTER })
+            page.addView(empty, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(18) })
+        } else {
+            val grid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            filtered.forEachIndexed { index, item ->
+                if (index % 2 == 0) grid.addView(LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL; gravity = Gravity.TOP
+                }, LinearLayout.LayoutParams(-1, -2))
+                val row = grid.getChildAt(grid.childCount - 1) as LinearLayout
+                val card = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL; background = rounded(surfaceColor, 14, dividerColor)
+                    setPadding(dp(11), dp(12), dp(11), dp(12))
+                }
+                val icon = when (item.kind) { "Imagem" -> "▧"; "Vídeo" -> "▶"; "Música" -> "♫"; else -> "↓" }
+                card.addView(text(icon, 24f, accentCyan, true).apply { gravity = Gravity.CENTER })
+                card.addView(text(item.kind, 12f, primaryText, true).apply { gravity = Gravity.CENTER; setPadding(0, dp(7), 0, dp(3)) })
+                card.addView(text(item.format.uppercase(Locale.ROOT), 9f, secondaryText).apply { gravity = Gravity.CENTER })
+                val host = try { Uri.parse(item.url).host ?: "Origem desconhecida" } catch (_: Exception) { "Origem desconhecida" }
+                card.addView(text(host, 9f, secondaryText).apply {
+                    gravity = Gravity.CENTER; maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
+                    setPadding(0, dp(7), 0, dp(9))
+                })
+                val mediaActions = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER
+                }
+                val preview = text("VER", 9f, accentCyan, true).apply {
+                    gravity = Gravity.CENTER
+                    background = rounded(surfaceRaised, 9, dividerColor)
+                    setPadding(dp(9), dp(9), dp(9), dp(9))
+                    setOnClickListener { loadPage(item.url) }
+                }
+                val download = text("TRANSFERIR", 9f, Color.WHITE, true).apply {
+                    gravity = Gravity.CENTER; background = rounded(accentBlue, 9)
+                    setPadding(dp(9), dp(9), dp(9), dp(9))
+                    setOnClickListener { enqueueDownload(item.url, webView.settings.userAgentString, null, null, webView.url) }
+                }
+                mediaActions.addView(preview, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(4) })
+                mediaActions.addView(download, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(4) })
+                card.addView(mediaActions)
+                row.addView(card, LinearLayout.LayoutParams(0, -2, 1f).apply {
+                    if (index % 2 == 0) marginEnd = dp(5) else marginStart = dp(5)
+                    bottomMargin = dp(10)
+                })
+            }
+            if (filtered.size % 2 != 0) {
+                val row = grid.getChildAt(grid.childCount - 1) as LinearLayout
+                row.addView(View(this), LinearLayout.LayoutParams(0, dp(160), 1f).apply { marginStart = dp(5) })
+            }
+            page.addView(grid, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(14) })
+            addActionRow(page, "Limpar capturas", "Remover os conteúdos detetados", "×") {
+                capturedMedia.clear(); saveCapturedMedia(); showCaptureList()
+            }
+        }
+        val scan = text("↻  Analisar página atual", 12f, Color.WHITE, true).apply {
+            gravity = Gravity.CENTER; background = rounded(accentBlue, 12)
+            setPadding(dp(12), dp(14), dp(12), dp(14)); setOnClickListener { scanMedia() }
+        }
+        page.addView(scan, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(16) })
         scrollPanel(page, "captures")
     }
 
@@ -1087,11 +1605,11 @@ class MainActivity : Activity() {
         contentDisposition: String?,
         mimeType: String?,
         referer: String? = null
-    ) {
+    ): Long? {
         try {
             if (!url.startsWith("https://") && !url.startsWith("http://")) {
                 showMessage("Este tipo de endereço não pode ser transferido.")
-                return
+                return null
             }
             val fileName = safeFileName(url, contentDisposition)
             val request = DownloadManager.Request(Uri.parse(url)).apply {
@@ -1112,8 +1630,10 @@ class MainActivity : Activity() {
             downloadIds.add(id)
             saveLongList("downloads", downloadIds)
             showMessage("Transferência iniciada.")
+            return id
         } catch (_: Exception) {
             showMessage("Não foi possível iniciar a transferência.")
+            return null
         }
     }
 
@@ -1137,18 +1657,88 @@ class MainActivity : Activity() {
             val reason = it.getInt(it.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON))
             val mimeIndex = it.getColumnIndex(DownloadManager.COLUMN_MEDIA_TYPE)
             val mime = if (mimeIndex >= 0) it.getString(mimeIndex) else null
-            return DownloadInfo(id, title, status, reason, mime)
+            val downloadedIndex = it.getColumnIndex(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)
+            val totalIndex = it.getColumnIndex(DownloadManager.COLUMN_TOTAL_SIZE_BYTES)
+            val uriIndex = it.getColumnIndex(DownloadManager.COLUMN_URI)
+            val downloaded = if (downloadedIndex >= 0) it.getLong(downloadedIndex) else 0L
+            val total = if (totalIndex >= 0) it.getLong(totalIndex) else -1L
+            val source = if (uriIndex >= 0) it.getString(uriIndex) else null
+            return DownloadInfo(id, title, status, reason, mime, downloaded, total, source)
         }
     }
 
     private fun downloadStatus(info: DownloadInfo): String {
-        return when (info.status) {
+        val state = when (info.status) {
             DownloadManager.STATUS_SUCCESSFUL -> "Concluída"
             DownloadManager.STATUS_FAILED -> "Falhou · código ${info.reason}"
             DownloadManager.STATUS_RUNNING -> "A transferir"
             DownloadManager.STATUS_PAUSED -> "Em pausa"
             DownloadManager.STATUS_PENDING -> "Pendente"
             else -> "Estado desconhecido"
+        }
+        if (info.status == DownloadManager.STATUS_RUNNING || info.status == DownloadManager.STATUS_PENDING) {
+            val progress = if (info.totalBytes > 0L) " · ${((info.downloadedBytes * 100L) / info.totalBytes).toInt().coerceIn(0, 100)}%" else ""
+            val now = System.currentTimeMillis()
+            val previous = downloadSamples[info.id]
+            downloadSamples[info.id] = info.downloadedBytes to now
+            val metrics = if (previous != null && now > previous.second && info.downloadedBytes > previous.first) {
+                val speed = (info.downloadedBytes - previous.first) * 1000L / (now - previous.second)
+                val remaining = if (info.totalBytes > info.downloadedBytes && speed > 0L) {
+                    formatDuration((info.totalBytes - info.downloadedBytes) / speed)
+                } else null
+                " · ${formatBytes(speed)}/s" + (remaining?.let { " · $it restantes" } ?: "")
+            } else ""
+            val size = if (info.totalBytes > 0L) " · ${formatBytes(info.downloadedBytes)}/${formatBytes(info.totalBytes)}" else " · ${formatBytes(info.downloadedBytes)}"
+            return state + progress + size + metrics
+        }
+        return state
+    }
+
+    private fun formatBytes(bytes: Long): String {
+        if (bytes < 1024L) return "$bytes B"
+        val kb = bytes / 1024.0
+        if (kb < 1024.0) return String.format(Locale.ROOT, "%.1f KB", kb)
+        val mb = kb / 1024.0
+        if (mb < 1024.0) return String.format(Locale.ROOT, "%.1f MB", mb)
+        return String.format(Locale.ROOT, "%.2f GB", mb / 1024.0)
+    }
+
+    private fun formatDuration(seconds: Long): String {
+        val safe = seconds.coerceAtLeast(0L)
+        return when {
+            safe >= 3600L -> "${safe / 3600L} h ${(safe % 3600L) / 60L} min"
+            safe >= 60L -> "${safe / 60L} min ${safe % 60L} s"
+            else -> "$safe s"
+        }
+    }
+
+    private fun cancelDownload(info: DownloadInfo) {
+        try {
+            val manager = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+            manager.remove(info.id)
+            downloadIds.remove(info.id)
+            downloadSamples.remove(info.id)
+            saveLongList("downloads", downloadIds)
+            showMessage("Transferência cancelada.")
+            showDownloadsInfo()
+        } catch (_: Exception) {
+            showMessage("Não foi possível cancelar esta transferência.")
+        }
+    }
+
+    private fun retryDownload(info: DownloadInfo) {
+        val source = info.sourceUri
+        if (source.isNullOrBlank()) {
+            showMessage("O endereço original desta transferência já não está disponível.")
+            return
+        }
+        val replacementId = enqueueDownload(source, WebSettings.getDefaultUserAgent(this), null, info.mimeType, null)
+        if (replacementId != null) {
+            try { (getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager).remove(info.id) } catch (_: Exception) { }
+            downloadIds.remove(info.id)
+            downloadSamples.remove(info.id)
+            saveLongList("downloads", downloadIds)
+            showDownloadsInfo()
         }
     }
 
@@ -1171,22 +1761,74 @@ class MainActivity : Activity() {
     }
 
     private fun showDownloadsInfo() {
+        downloadUiHandler.removeCallbacks(downloadUiRefresh)
+        downloadRows.clear()
         val page = pageContainer()
-        addPageHeading(page, "Transferências", "Estado dos ficheiros pedidos ao gestor de transferências do Android.")
+        addPageHeading(page, "Transferências", "Progresso, velocidade e ações disponíveis para os ficheiros.")
         val available = downloadIds.mapNotNull { getDownloadInfo(it) }
         if (available.isEmpty()) {
             page.addView(text("Ainda não existem transferências registadas.", 13f, secondaryText))
         } else {
             available.asReversed().forEach { info ->
-                val action = if (info.status == DownloadManager.STATUS_SUCCESSFUL) "Abrir" else "›"
-                addActionRow(page, info.title, downloadStatus(info), action) {
-                    if (info.status == DownloadManager.STATUS_SUCCESSFUL) openDownloadedFile(info)
-                    else showMessage(downloadStatus(info))
+                val card = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    background = rounded(surfaceColor, 14, dividerColor)
+                    setPadding(dp(13), dp(12), dp(13), dp(12))
                 }
+                card.addView(text(info.title, 13f, primaryText, true).apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END })
+                val status = text(downloadStatus(info), 10f, secondaryText).apply { setPadding(0, dp(6), 0, dp(8)) }
+                card.addView(status)
+                val progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+                    max = 100
+                    this.progress = if (info.totalBytes > 0L) ((info.downloadedBytes * 100L) / info.totalBytes).toInt().coerceIn(0, 100) else 0
+                }
+                card.addView(progress, LinearLayout.LayoutParams(-1, dp(6)))
+                val actions = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.END
+                    setPadding(0, dp(8), 0, 0)
+                }
+                when (info.status) {
+                    DownloadManager.STATUS_SUCCESSFUL -> {
+                        val open = text("ABRIR", 10f, accentCyan, true).apply {
+                            setPadding(dp(12), dp(8), dp(12), dp(8)); setOnClickListener { openDownloadedFile(info) }
+                        }
+                        actions.addView(open)
+                    }
+                    DownloadManager.STATUS_RUNNING, DownloadManager.STATUS_PENDING, DownloadManager.STATUS_PAUSED -> {
+                        val cancel = text("CANCELAR", 10f, accentCyan, true).apply {
+                            setPadding(dp(12), dp(8), dp(12), dp(8)); setOnClickListener { cancelDownload(info) }
+                        }
+                        actions.addView(cancel)
+                    }
+                    DownloadManager.STATUS_FAILED -> {
+                        val retry = text("TENTAR NOVAMENTE", 10f, accentCyan, true).apply {
+                            setPadding(dp(12), dp(8), dp(12), dp(8)); setOnClickListener { retryDownload(info) }
+                        }
+                        actions.addView(retry)
+                    }
+                }
+                card.addView(actions)
+                page.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+                downloadRows.add(DownloadRowView(info.id, status, progress))
             }
         }
-        addActionRow(page, "Atualizar lista", "Consultar novamente o estado das transferências", "↻") { showDownloadsInfo() }
+        addActionRow(page, "Atualizar lista", "Consultar novamente as transferências", "↻") { showDownloadsInfo() }
+        addActionRow(page, "Limpar registos concluídos ou falhados", "Remove os registos locais; não apaga ficheiros já guardados", "×") {
+            downloadIds.toList().forEach { id ->
+                val info = getDownloadInfo(id)
+                if (info == null || info.status == DownloadManager.STATUS_SUCCESSFUL || info.status == DownloadManager.STATUS_FAILED) {
+                    downloadIds.remove(id)
+                    downloadSamples.remove(id)
+                }
+            }
+            saveLongList("downloads", downloadIds)
+            showDownloadsInfo()
+        }
         scrollPanel(page, "downloads")
+        if (available.any { it.status == DownloadManager.STATUS_RUNNING || it.status == DownloadManager.STATUS_PENDING || it.status == DownloadManager.STATUS_PAUSED }) {
+            downloadUiHandler.postDelayed(downloadUiRefresh, 1200L)
+        }
     }
 
     // PROTEÇÃO
@@ -1259,13 +1901,68 @@ class MainActivity : Activity() {
             }
         }
 
+        addSectionLabel(page, "Bloqueio de JavaScript por site")
+        page.addView(text(
+            "Desativa JavaScript apenas nos domínios que adicionares. Alguns sites podem deixar de funcionar corretamente. A alteração é aplicada ao abrir ou recarregar a página.",
+            11f, secondaryText
+        ).apply { setPadding(0, 0, 0, dp(10)) })
+        val jsInputRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        val jsHostInput = EditText(this).apply {
+            hint = "site.exemplo.com"
+            setHintTextColor(secondaryText); setTextColor(primaryText); textSize = 13f
+            setSingleLine(true); inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            background = rounded(surfaceColor, 11, dividerColor); setPadding(dp(12), 0, dp(12), 0)
+        }
+        jsInputRow.addView(jsHostInput, LinearLayout.LayoutParams(0, dp(46), 1f))
+        val addJs = text("BLOQUEAR", 10f, Color.WHITE, true).apply {
+            gravity = Gravity.CENTER; background = rounded(accentBlue, 10)
+            setPadding(dp(12), 0, dp(12), 0)
+            setOnClickListener { addCustomJavaScriptBlockedHost(jsHostInput.text.toString()) }
+        }
+        jsInputRow.addView(addJs, LinearLayout.LayoutParams(-2, dp(46)).apply { marginStart = dp(8) })
+        page.addView(jsInputRow)
+        if (customJavaScriptBlockedHosts.isNotEmpty()) {
+            addSectionLabel(page, "Sites sem JavaScript")
+            customJavaScriptBlockedHosts.toList().forEach { host ->
+                addActionRow(page, host, "JavaScript desativado neste domínio", "×") {
+                    customJavaScriptBlockedHosts.remove(host)
+                    saveStringList("custom_js_blocked_hosts", customJavaScriptBlockedHosts)
+                    showProtection()
+                }
+            }
+        }
+
         addSectionLabel(page, "Atividade")
         page.addView(text("Pedidos bloqueados desde a instalação: ${blockedRequestCount.get()}", 12f, secondaryText).apply {
             setPadding(0, 0, 0, dp(14))
         })
+        addSectionLabel(page, "Atividade dos últimos 7 dias")
+        val days = (6 downTo 0).map { offset ->
+            Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -offset) }.time
+        }
+        val dayKeys = days.map { SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).format(it) }
+        val maxDaily = dayKeys.maxOfOrNull { blockedCountsByDay[it]?.get() ?: 0 }?.coerceAtLeast(1) ?: 1
+        days.forEachIndexed { index, date ->
+            val key = dayKeys[index]
+            val count = blockedCountsByDay[key]?.get() ?: 0
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            val dayLabel = SimpleDateFormat("dd/MM", Locale.getDefault()).format(date)
+            row.addView(text(dayLabel, 10f, secondaryText).apply { gravity = Gravity.CENTER_VERTICAL },
+                LinearLayout.LayoutParams(dp(46), dp(28)))
+            val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+                max = maxDaily
+                progress = count
+            }
+            row.addView(bar, LinearLayout.LayoutParams(0, dp(7), 1f).apply { marginEnd = dp(8) })
+            row.addView(text(count.toString(), 10f, primaryText, true).apply { gravity = Gravity.CENTER },
+                LinearLayout.LayoutParams(dp(34), dp(28)))
+            page.addView(row)
+        }
+
         addActionRow(page, "Repor contador", "Colocar o contador de bloqueios a zero", "↺") {
             blockedRequestCount.set(0)
-            preferences.edit().putInt("blocked_requests", 0).apply()
+            blockedCountsByDay.clear()
+            preferences.edit().putInt("blocked_requests", 0).putString("blocked_daily", "{}").apply()
             showProtection()
         }
 
@@ -1282,12 +1979,33 @@ class MainActivity : Activity() {
     private fun showSettings() {
         val page = pageContainer()
         addPageHeading(page, "Definições", "Preferências guardadas neste dispositivo.")
+        addToggleRow(page, "Barra inferior", "Colocar o cabeçalho e a pesquisa na parte inferior.", toolbarAtBottom) {
+            toolbarAtBottom = !toolbarAtBottom
+            preferences.edit().putBoolean("toolbar_bottom", toolbarAtBottom).apply()
+            buildInterface()
+            if (currentScreen == "web" && !webView.url.isNullOrBlank()) attachActiveWebView() else showHome()
+            showMessage("Posição da barra atualizada.")
+        }
         addActionRow(page, "Centro de proteção", "Pop-ups, filtros e domínios personalizados") { showProtection() }
         addActionRow(page, "Centro de capturas", "Vídeos, músicas e imagens detetados") { scanMedia() }
         addActionRow(page, "Transferências", "Consultar ficheiros e estado") { showDownloadsInfo() }
+        addSectionLabel(page, "Leitura")
+        addActionRow(page, "Diminuir texto (${webTextZoom}%)", "Reduzir o tamanho do texto nas páginas", "−") {
+            webTextZoom = (webTextZoom - 10).coerceAtLeast(70)
+            applyTextZoom(); showSettings()
+        }
+        addActionRow(page, "Aumentar texto (${webTextZoom}%)", "Aumentar o tamanho do texto nas páginas", "+") {
+            webTextZoom = (webTextZoom + 10).coerceAtMost(150)
+            applyTextZoom(); showSettings()
+        }
+        addActionRow(page, "Repor tamanho do texto", "Voltar ao tamanho normal", "↺") {
+            webTextZoom = 100; applyTextZoom(); showSettings()
+        }
         addActionRow(page, "Limpar histórico", "Apagar os endereços visitados", "×") {
             history.clear()
+            historyTimestamps.clear()
             saveStringList("history", history)
+            saveHistoryTimestamps()
             showMessage("Histórico apagado.")
             showSettings()
         }
@@ -1306,6 +2024,12 @@ class MainActivity : Activity() {
         scrollPanel(page, "settings")
     }
 
+    private fun applyTextZoom() {
+        tabs.forEach { it.settings.textZoom = webTextZoom }
+        preferences.edit().putInt("web_text_zoom", webTextZoom).apply()
+        showMessage("Tamanho do texto atualizado.")
+    }
+
     private fun showAbout() {
         val page = pageContainer().apply { gravity = Gravity.CENTER_HORIZONTAL }
         val mark = text("D", 36f, Color.WHITE, true).apply {
@@ -1317,7 +2041,7 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER
             setPadding(0, dp(18), 0, dp(8))
         })
-        page.addView(text("Versão 1.3.0", 13f, accentCyan, true).apply { gravity = Gravity.CENTER })
+        page.addView(text("Versão 2.0.1", 13f, accentCyan, true).apply { gravity = Gravity.CENTER })
         page.addView(text(
             "Navegador Android com separadores, histórico, favoritos, transferências, deteção de multimédia e filtros de proteção configuráveis.",
             13f,
@@ -1333,6 +2057,9 @@ class MainActivity : Activity() {
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
         when {
+            customVideoView != null -> hideCustomVideo()
+            readerOriginalUrl != null && currentScreen == "web" -> exitReaderMode()
+            currentScreen == "error" -> showHome()
             currentScreen != "web" && currentScreen != "home" -> {
                 if (webView.url.isNullOrBlank()) showHome() else {
                     attachActiveWebView()
@@ -1347,6 +2074,8 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        downloadUiHandler.removeCallbacks(downloadUiRefresh)
+        if (customVideoView != null) hideCustomVideo()
         tabs.forEach { tab ->
             if (tab.parent is ViewGroup) (tab.parent as ViewGroup).removeView(tab)
             tab.stopLoading()
