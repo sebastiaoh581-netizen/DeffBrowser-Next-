@@ -2,27 +2,19 @@
 package com.deff.browser
 
 import android.app.Activity
-import android.app.AlertDialog
+import android.os.Bundle
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
-import android.os.Bundle
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.view.inputmethod.EditorInfo
-import android.view.inputmethod.InputMethodManager
-import android.content.Context
-import android.content.Intent
-import android.net.Uri
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
-import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.PopupMenu
 import android.widget.ProgressBar
@@ -32,35 +24,24 @@ import android.widget.Toast
 
 class MainActivity : Activity() {
 
-    private val navy = Color.rgb(8, 15, 31)
-    private val panel = Color.rgb(18, 29, 51)
-    private val panelLight = Color.rgb(25, 40, 67)
-    private val cyan = Color.rgb(42, 205, 235)
-    private val blue = Color.rgb(49, 119, 255)
-    private val white = Color.rgb(240, 246, 255)
-    private val muted = Color.rgb(145, 163, 190)
+    private val navy = Color.rgb(8, 14, 30)
+    private val panel = Color.rgb(17, 27, 48)
+    private val blue = Color.rgb(35, 112, 255)
+    private val cyan = Color.rgb(0, 220, 235)
+    private val white = Color.WHITE
+    private val muted = Color.rgb(155, 172, 195)
 
     private lateinit var root: LinearLayout
-    private lateinit var contentFrame: FrameLayout
-    private lateinit var homePanel: ScrollView
+    private lateinit var content: FrameLayout
     private lateinit var webView: WebView
     private lateinit var addressBar: EditText
-    private lateinit var progress: ProgressBar
-    private lateinit var pageTitle: TextView
+    private lateinit var progressBar: ProgressBar
 
     private val history = mutableListOf<String>()
-    private val bookmarks = mutableListOf<String>()
-
-    private var currentUrl = ""
-    private var showingWebPage = false
+    private val favorites = mutableListOf<String>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
-        window.statusBarColor = navy
-        window.navigationBarColor = navy
-        window.decorView.systemUiVisibility = 0
-
         buildInterface()
         configureWebView()
         showHome()
@@ -70,21 +51,14 @@ class MainActivity : Activity() {
         return (value * resources.displayMetrics.density).toInt()
     }
 
-    private fun background(
-        color: Int,
-        radius: Int = 18,
-        strokeColor: Int = Color.TRANSPARENT
-    ): GradientDrawable {
+    private fun rounded(color: Int, radius: Int): GradientDrawable {
         return GradientDrawable().apply {
             setColor(color)
             cornerRadius = dp(radius).toFloat()
-            if (strokeColor != Color.TRANSPARENT) {
-                setStroke(dp(1), strokeColor)
-            }
         }
     }
 
-    private fun text(
+    private fun makeText(
         value: String,
         size: Float,
         color: Int,
@@ -94,10 +68,7 @@ class MainActivity : Activity() {
             text = value
             textSize = size
             setTextColor(color)
-            if (bold) {
-                typeface = Typeface.DEFAULT_BOLD
-            }
-            gravity = Gravity.CENTER_VERTICAL
+            if (bold) setTypeface(null, Typeface.BOLD)
         }
     }
 
@@ -107,121 +78,86 @@ class MainActivity : Activity() {
             setBackgroundColor(navy)
         }
 
-        setContentView(root)
-
-        // CABEÇALHO
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(20), dp(15), dp(16), dp(12))
+            setPadding(dp(18), dp(14), dp(18), dp(12))
         }
 
         val logo = TextView(this).apply {
             text = "D"
             textSize = 25f
-            typeface = Typeface.DEFAULT_BOLD
             setTextColor(white)
             gravity = Gravity.CENTER
-            background = GradientDrawable(
-                GradientDrawable.Orientation.TL_BR,
-                intArrayOf(blue, cyan)
-            ).apply {
-                cornerRadius = dp(14).toFloat()
-            }
+            typeface = Typeface.DEFAULT_BOLD
+            background = rounded(blue, 14)
         }
 
         header.addView(
             logo,
-            LinearLayout.LayoutParams(dp(46), dp(46))
+            LinearLayout.LayoutParams(dp(44), dp(44))
         )
 
-        val brandColumn = LinearLayout(this).apply {
+        val brand = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(12), 0, 0, 0)
         }
 
-        brandColumn.addView(
-            text("DEFF BROWSER", 17f, white, true)
-        )
-        brandColumn.addView(
-            text("EXPLORE WITHOUT LIMITS", 9f, muted, true)
-        )
+        brand.addView(makeText("DEFF BROWSER", 17f, white, true))
+        brand.addView(makeText("EXPLORE WITHOUT LIMITS", 9f, cyan, true))
 
         header.addView(
-            brandColumn,
+            brand,
             LinearLayout.LayoutParams(0, -2, 1f)
         )
 
-        val menuButton = text("⋮", 30f, white, true).apply {
+        val menuButton = makeText("⋮", 30f, white).apply {
             gravity = Gravity.CENTER
             setOnClickListener { showMenu(it) }
         }
 
-        header.addView(menuButton, LinearLayout.LayoutParams(dp(38), dp(46)))
+        header.addView(menuButton, LinearLayout.LayoutParams(dp(35), dp(45)))
         root.addView(header)
 
-        // BARRA DE PESQUISA
-        val searchContainer = LinearLayout(this).apply {
+        val addressRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(14), 0, dp(8), 0)
-            background = background(panelLight, 18, cyan)
+            setPadding(dp(12), dp(7), dp(12), dp(7))
         }
 
         addressBar = EditText(this).apply {
-            hint = "Pesquisar ou escrever endereço..."
+            hint = "Pesquisar ou inserir endereço"
             setHintTextColor(muted)
             setTextColor(white)
             textSize = 14f
-            singleLine = true
-            setPadding(dp(4), dp(13), dp(4), dp(13))
-            setBackgroundColor(Color.TRANSPARENT)
-            imeOptions = EditorInfo.IME_ACTION_GO
-            inputType = android.text.InputType.TYPE_CLASS_TEXT or
-                android.text.InputType.TYPE_TEXT_VARIATION_URI
-
-            setOnEditorActionListener { _, actionId, _ ->
-                if (actionId == EditorInfo.IME_ACTION_GO ||
-                    actionId == EditorInfo.IME_ACTION_DONE
-                ) {
-                    navigateToInput()
-                    true
-                } else {
-                    false
-                }
+            setSingleLine(true)
+            setPadding(dp(14), 0, dp(10), 0)
+            background = rounded(panel, 18)
+            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_GO
+            setOnEditorActionListener { _, _, _ ->
+                openAddress()
+                true
             }
         }
 
-        searchContainer.addView(
+        addressRow.addView(
             addressBar,
-            LinearLayout.LayoutParams(0, -2, 1f)
+            LinearLayout.LayoutParams(0, dp(48), 1f)
         )
 
-        val searchButton = TextView(this).apply {
-            text = "⌕"
-            textSize = 27f
-            setTextColor(cyan)
+        val searchButton = makeText("➜", 22f, white, true).apply {
             gravity = Gravity.CENTER
-            setOnClickListener { navigateToInput() }
+            background = rounded(blue, 16)
+            setOnClickListener { openAddress() }
         }
 
-        searchContainer.addView(
-            searchButton,
-            LinearLayout.LayoutParams(dp(42), dp(48))
-        )
+        val searchParams = LinearLayout.LayoutParams(dp(48), dp(48))
+        searchParams.marginStart = dp(8)
+        addressRow.addView(searchButton, searchParams)
 
-        val searchOuter = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(4), dp(18), dp(12))
-        }
-        searchOuter.addView(
-            searchContainer,
-            LinearLayout.LayoutParams(-1, -2)
-        )
-        root.addView(searchOuter)
+        root.addView(addressRow)
 
-        // INDICADOR DE CARREGAMENTO
-        progress = ProgressBar(
+        progressBar = ProgressBar(
             this,
             null,
             android.R.attr.progressBarStyleHorizontal
@@ -231,347 +167,103 @@ class MainActivity : Activity() {
             progressTintList = android.content.res.ColorStateList.valueOf(cyan)
             progressBackgroundTintList =
                 android.content.res.ColorStateList.valueOf(navy)
-            visibility = View.GONE
         }
 
         root.addView(
-            progress,
+            progressBar,
             LinearLayout.LayoutParams(-1, dp(3))
         )
 
-        // ÁREA CENTRAL
-        contentFrame = FrameLayout(this)
-
-        homePanel = createHomePanel()
-
-        webView = WebView(this).apply {
-            visibility = View.GONE
+        content = FrameLayout(this).apply {
             setBackgroundColor(navy)
         }
 
-        contentFrame.addView(
-            homePanel,
-            FrameLayout.LayoutParams(-1, -1)
-        )
-
-        contentFrame.addView(
-            webView,
-            FrameLayout.LayoutParams(-1, -1)
-        )
-
         root.addView(
-            contentFrame,
+            content,
             LinearLayout.LayoutParams( -1, 0, 1f)
         )
 
-        // NAVEGAÇÃO INFERIOR
-        val bottomBar = LinearLayout(this).apply {
+        val bottom = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
             setPadding(dp(5), dp(8), dp(5), dp(8))
             setBackgroundColor(panel)
         }
 
-        addBottomButton(bottomBar, "‹", "Voltar") {
+        addBottomButton(bottom, "‹", "Voltar") {
             if (webView.canGoBack()) webView.goBack()
         }
 
-        addBottomButton(bottomBar, "›", "Avançar") {
+        addBottomButton(bottom, "›", "Avançar") {
             if (webView.canGoForward()) webView.goForward()
         }
 
-        addBottomButton(bottomBar, "⌂", "Início") {
+        addBottomButton(bottom, "⌂", "Início") {
             showHome()
         }
 
-        addBottomButton(bottomBar, "↻", "Atualizar") {
-            if (showingWebPage) webView.reload()
+        addBottomButton(bottom, "↻", "Atualizar") {
+            if (webView.visibility == View.VISIBLE) {
+                webView.reload()
+            } else {
+                showHome()
+            }
         }
 
-        addBottomButton(bottomBar, "☆", "Favorito") {
-            addBookmark()
+        addBottomButton(bottom, "☆", "Guardar") {
+            saveFavorite()
         }
 
-        root.addView(
-            bottomBar,
-            LinearLayout.LayoutParams(-1, dp(62))
-        )
+        root.addView(bottom)
+        setContentView(root)
     }
 
     private fun addBottomButton(
-        bar: LinearLayout,
+        parent: LinearLayout,
         symbol: String,
         label: String,
         action: () -> Unit
-    ) {
-        val column = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setOnClickListener { action() }
-            setPadding(dp(4), dp(2), dp(4), dp(2))
-        }
-
-        column.addView(
-            text(symbol, 23f, cyan, true).apply {
-                gravity = Gravity.CENTER
-            }
-        )
-
-        column.addView(
-            text(label, 9f, muted).apply {
-                gravity = Gravity.CENTER
-            }
-        )
-
-        bar.addView(
-            column,
-            LinearLayout.LayoutParams(0, -1, 1f)
-        )
-    }
-
-    private fun createHomePanel(): ScrollView {
-        val scroll = ScrollView(this).apply {
-            isFillViewport = true
-            setBackgroundColor(navy)
-        }
-
-        val content = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(24), dp(20), dp(30))
-        }
-
-        // BOAS-VINDAS
-        content.addView(
-            text("O teu mundo.", 30f, white, true)
-        )
-
-        content.addView(
-            text("A tua navegação.", 30f, cyan, true)
-        )
-
-        val subtitle = text(
-            "Descobre a internet com o Deff Browser.",
-            13f,
-            muted
-        )
-
-        val subtitleParams = LinearLayout.LayoutParams(-1, -2)
-        subtitleParams.topMargin = dp(9)
-        content.addView(subtitle, subtitleParams)
-
-        // CARTÃO DE DESTAQUE
-        val feature = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(17), dp(18), dp(17))
-            background = GradientDrawable(
-                GradientDrawable.Orientation.TL_BR,
-                intArrayOf(
-                    Color.rgb(23, 66, 117),
-                    Color.rgb(17, 35, 65)
-                )
-            ).apply {
-                cornerRadius = dp(20).toFloat()
-                setStroke(dp(1), Color.rgb(45, 107, 158))
-            }
-        }
-
-        val featureLabel = text("DEFF EXPERIENCE", 10f, cyan, true)
-        feature.addView(featureLabel)
-
-        val featureTitle = text(
-            "Explora novas possibilidades.",
-            19f,
-            white,
-            true
-        )
-
-        val featureTitleParams = LinearLayout.LayoutParams(-1, -2)
-        featureTitleParams.topMargin = dp(9)
-        feature.addView(featureTitle, featureTitleParams)
-
-        val featureDescription = text(
-            "Tudo começa com uma pesquisa.",
-            12f,
-            muted
-        )
-
-        val descriptionParams = LinearLayout.LayoutParams(-1, -2)
-        descriptionParams.topMargin = dp(5)
-        feature.addView(featureDescription, descriptionParams)
-
-        val featureParams = LinearLayout.LayoutParams(-1, -2)
-        featureParams.topMargin = dp(25)
-        content.addView(feature, featureParams)
-
-        // ATALHOS
-        val shortcutHeading = text(
-            "Acesso rápido",
-            18f,
-            white,
-            true
-        )
-
-        val headingParams = LinearLayout.LayoutParams(-1, -2)
-        headingParams.topMargin = dp(28)
-        content.addView(shortcutHeading, headingParams)
-
-        val shortcutScroll = HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false
-        }
-
-        val shortcutRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-        }
-
-        addShortcut(shortcutRow, "G", "Google", "https://www.google.com")
-        addShortcut(shortcutRow, "Y", "YouTube", "https://www.youtube.com")
-        addShortcut(shortcutRow, "W", "Wikipedia", "https://www.wikipedia.org")
-        addShortcut(shortcutRow, "N", "Notícias", "https://news.google.com")
-
-        shortcutScroll.addView(shortcutRow)
-
-        val shortcutParams = LinearLayout.LayoutParams(-1, dp(105))
-        shortcutParams.topMargin = dp(14)
-        content.addView(shortcutScroll, shortcutParams)
-
-        // SECÇÃO DESCOBRIR
-        val discoverHeading = text(
-            "Descobrir",
-            18f,
-            white,
-            true
-        )
-
-        val discoverParams = LinearLayout.LayoutParams(-1, -2)
-        discoverParams.topMargin = dp(25)
-        content.addView(discoverHeading, discoverParams)
-
-        addDiscoverCard(
-            content,
-            "⌕",
-            "Pesquisar na Web",
-            "Encontra informação e novos conteúdos."
-        ) {
-            addressBar.requestFocus()
-            val imm = getSystemService(Context.INPUT_METHOD_SERVICE)
-                as InputMethodManager
-            imm.showSoftInput(addressBar, InputMethodManager.SHOW_IMPLICIT)
-        }
-
-        addDiscoverCard(
-            content,
-            "☆",
-            "Os teus favoritos",
-            "Acede aos sites que guardaste."
-        ) {
-            showBookmarks()
-        }
-
-        addDiscoverCard(
-            content,
-            "◷",
-            "Histórico",
-            "Consulta as páginas visitadas."
-        ) {
-            showHistory()
-        }
-
-        scroll.addView(content)
-        return scroll
-    }
-
-    private fun addShortcut(
-        row: LinearLayout,
-        symbol: String,
-        label: String,
-        url: String
     ) {
         val item = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setPadding(dp(9), dp(7), dp(9), dp(7))
-            setOnClickListener { loadUrl(url) }
-        }
-
-        val icon = TextView(this).apply {
-            text = symbol
-            textSize = 22f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(cyan)
-            gravity = Gravity.CENTER
-            background = background(panelLight, 17)
-        }
-
-        item.addView(icon, LinearLayout.LayoutParams(dp(57), dp(57)))
-
-        val name = text(label, 10f, white, true).apply {
-            gravity = Gravity.CENTER
-        }
-
-        val nameParams = LinearLayout.LayoutParams(-1, -2)
-        nameParams.topMargin = dp(7)
-        item.addView(name, nameParams)
-
-        row.addView(
-            item,
-            LinearLayout.LayoutParams(dp(83), -1)
-        )
-    }
-
-    private fun addDiscoverCard(
-        parent: LinearLayout,
-        symbol: String,
-        title: String,
-        description: String,
-        action: () -> Unit
-    ) {
-        val card = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(14), dp(13), dp(14), dp(13))
-            background = background(panel, 16)
             setOnClickListener { action() }
+            setPadding(0, dp(3), 0, dp(3))
         }
 
-        val icon = text(symbol, 25f, cyan, true).apply {
-            gravity = Gravity.CENTER
-        }
+        item.addView(
+            makeText(symbol, 23f, cyan, true).apply {
+                gravity = Gravity.CENTER
+            }
+        )
 
-        card.addView(icon, LinearLayout.LayoutParams(dp(43), dp(43)))
+        item.addView(
+            makeText(label, 10f, muted).apply {
+                gravity = Gravity.CENTER
+            }
+        )
 
-        val details = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(10), 0, 0, 0)
-        }
-
-        details.addView(text(title, 14f, white, true))
-        details.addView(text(description, 11f, muted))
-
-        card.addView(
-            details,
+        parent.addView(
+            item,
             LinearLayout.LayoutParams(0, -2, 1f)
         )
-
-        val params = LinearLayout.LayoutParams(-1, -2)
-        params.topMargin = dp(10)
-        parent.addView(card, params)
     }
 
     private fun configureWebView() {
+        webView = WebView(this)
+
         webView.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
             loadsImagesAutomatically = true
             allowFileAccess = false
             allowContentAccess = false
-            javaScriptCanOpenWindowsAutomatically = false
             setSupportMultipleWindows(false)
             mixedContentMode =
                 android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
         }
 
         webView.webViewClient = object : WebViewClient() {
-
             override fun shouldOverrideUrlLoading(
                 view: WebView?,
                 request: WebResourceRequest?
@@ -585,96 +277,361 @@ class MainActivity : Activity() {
                 favicon: android.graphics.Bitmap?
             ) {
                 super.onPageStarted(view, url, favicon)
-                progress.visibility = View.VISIBLE
-                progress.progress = 0
-
-                if (url != null) {
-                    currentUrl = url
-                    addressBar.setText(url)
-                }
+                progressBar.visibility = View.VISIBLE
+                if (url != null) addressBar.setText(url)
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
-                progress.visibility = View.GONE
+                progressBar.visibility = View.GONE
 
-                if (url != null) {
-                    currentUrl = url
-                    addressBar.setText(url)
+                if (!url.isNullOrBlank() && !url.startsWith("about:")) {
                     if (history.lastOrNull() != url) {
                         history.add(url)
                     }
-                }
-
-                pageTitle.text = view?.title ?: "Deff Browser"
-            }
-
-            override fun onReceivedError(
-                view: WebView?,
-                request: WebResourceRequest?,
-                error: android.webkit.WebResourceError?
-            ) {
-                super.onReceivedError(view, request, error)
-
-                if (request?.isForMainFrame == true) {
-                    progress.visibility = View.GONE
-                    Toast.makeText(
-                        this@MainActivity,
-                        "Não foi possível carregar esta página.",
-                        Toast.LENGTH_SHORT
-                    ).show()
                 }
             }
         }
 
         webView.webChromeClient = object : WebChromeClient() {
-            override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                progress.progress = newProgress
-                progress.visibility =
-                    if (newProgress < 100) View.VISIBLE else View.GONE
+            override fun onProgressChanged(view: WebView?, progress: Int) {
+                progressBar.progress = progress
+                progressBar.visibility =
+                    if (progress < 100) View.VISIBLE else View.GONE
             }
+        }
+    }
 
-            override fun onReceivedTitle(view: WebView?, title: String?) {
-                if (!title.isNullOrBlank()) {
-                    pageTitle.text = title
+    private fun showHome() {
+        content.removeAllViews()
+        addressBar.setText("")
+        progressBar.visibility = View.GONE
+
+        val scroll = ScrollView(this).apply {
+            isFillViewport = true
+            setBackgroundColor(navy)
+        }
+
+        val page = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(25), dp(20), dp(30))
+        }
+
+        page.addView(makeText("BEM-VINDO AO", 13f, muted, true))
+
+        page.addView(
+            makeText("DEFF BROWSER", 29f, white, true).apply {
+                setPadding(0, dp(5), 0, dp(8))
+            }
+        )
+
+        page.addView(
+            makeText(
+                "A tua próxima experiência de navegação começa aqui.",
+                14f,
+                muted
+            )
+        )
+
+        val hero = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(22), dp(20), dp(22))
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                intArrayOf(blue, Color.rgb(15, 48, 100))
+            ).apply {
+                cornerRadius = dp(22).toFloat()
+            }
+        }
+
+        val heroTitle = makeText("Descobre. Pesquisa. Explora.", 20f, white, true)
+        hero.addView(heroTitle)
+
+        val heroText = makeText(
+            "Um espaço simples e moderno para encontrares o que procuras.",
+            13f,
+            white
+        )
+
+        val heroTextParams = LinearLayout.LayoutParams(-1, -2)
+        heroTextParams.topMargin = dp(10)
+        hero.addView(heroText, heroTextParams)
+
+        page.addView(
+            hero,
+            LinearLayout.LayoutParams(-1, -2).apply {
+                topMargin = dp(25)
+            }
+        )
+
+        page.addView(
+            makeText("ACESSO RÁPIDO", 13f, cyan, true).apply {
+                setPadding(0, dp(28), 0, dp(14))
+            }
+        )
+
+        val shortcuts = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+
+        addShortcut(shortcuts, "G", "Google", "https://www.google.com")
+        addShortcut(shortcuts, "▶", "YouTube", "https://www.youtube.com")
+        addShortcut(shortcuts, "W", "Wikipedia", "https://www.wikipedia.org")
+        addShortcut(shortcuts, "N", "Notícias", "https://news.google.com")
+
+        page.addView(shortcuts)
+
+        page.addView(
+            makeText("A TUA NAVEGAÇÃO", 13f, cyan, true).apply {
+                setPadding(0, dp(30), 0, dp(14))
+            }
+        )
+
+        addHomeCard(
+            page,
+            "⌕  Pesquisa inteligente",
+            "Encontra páginas e conteúdos na Internet."
+        ) {
+            addressBar.setText("")
+            addressBar.requestFocus()
+            val keyboard = getSystemService(INPUT_METHOD_SERVICE)
+                    as android.view.inputmethod.InputMethodManager
+            keyboard.showSoftInput(
+                addressBar,
+                android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT
+            )
+        }
+
+        addHomeCard(
+            page,
+            "☆  Favoritos",
+            "Acede às páginas que guardaste."
+        ) {
+            showFavorites()
+        }
+
+        addHomeCard(
+            page,
+            "◷  Histórico",
+            "Consulta as páginas visitadas."
+        ) {
+            showHistory()
+        }
+
+        scroll.addView(page)
+        content.addView(
+            scroll,
+            FrameLayout.LayoutParams(-1, -1)
+        )
+    }
+
+    private fun addShortcut(
+        parent: LinearLayout,
+        symbol: String,
+        label: String,
+        url: String
+    ) {
+        val item = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setOnClickListener { loadPage(url) }
+        }
+
+        val circle = TextView(this).apply {
+            text = symbol
+            textSize = 20f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(white)
+            gravity = Gravity.CENTER
+            background = rounded(panel, 18)
+        }
+
+        item.addView(circle, LinearLayout.LayoutParams(dp(52), dp(52)))
+
+        item.addView(
+            makeText(label, 10f, muted).apply {
+                gravity = Gravity.CENTER
+                setPadding(0, dp(7), 0, 0)
+            }
+        )
+
+        parent.addView(
+            item,
+            LinearLayout.LayoutParams(0, -2, 1f)
+        )
+    }
+
+    private fun addHomeCard(
+        parent: LinearLayout,
+        title: String,
+        description: String,
+        action: () -> Unit
+    ) {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(15), dp(16), dp(15))
+            background = rounded(panel, 17)
+            setOnClickListener { action() }
+        }
+
+        card.addView(makeText(title, 15f, white, true))
+
+        val detail = makeText(description, 12f, muted)
+        val params = LinearLayout.LayoutParams(-1, -2)
+        params.topMargin = dp(6)
+        card.addView(detail, params)
+
+        val cardParams = LinearLayout.LayoutParams(-1, -2)
+        cardParams.bottomMargin = dp(10)
+        parent.addView(card, cardParams)
+    }
+
+    private fun openAddress() {
+        val value = addressBar.text.toString().trim()
+
+        if (value.isEmpty()) return
+
+        val destination = if (
+            value.startsWith("https://") ||
+            value.startsWith("http://")
+        ) {
+            value
+        } else if (
+            value.contains(".") && !value.contains(" ")
+        ) {
+            "https://$value"
+        } else {
+            "https://www.google.com/search?q=" +
+                android.net.Uri.encode(value)
+        }
+
+        loadPage(destination)
+    }
+
+    private fun loadPage(url: String) {
+        content.removeAllViews()
+        content.addView(
+            webView,
+            FrameLayout.LayoutParams(-1, -1)
+        )
+        webView.visibility = View.VISIBLE
+        webView.loadUrl(url)
+        addressBar.setText(url)
+    }
+
+    private fun saveFavorite() {
+        val url = webView.url
+
+        if (url.isNullOrBlank() || url == "about:blank") {
+            Toast.makeText(
+                this,
+                "Abre uma página primeiro.",
+                Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
+
+        if (!favorites.contains(url)) {
+            favorites.add(url)
+        }
+
+        Toast.makeText(
+            this,
+            "Página guardada nos favoritos.",
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    private fun showFavorites() {
+        showListPage("FAVORITOS", favorites)
+    }
+
+    private fun showHistory() {
+        showListPage("HISTÓRICO", history)
+    }
+
+    private fun showListPage(title: String, items: List<String>) {
+        content.removeAllViews()
+
+        val page = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(24), dp(20), dp(20))
+        }
+
+        page.addView(makeText(title, 23f, white, true))
+
+        if (items.isEmpty()) {
+            page.addView(
+                makeText(
+                    "Ainda não existem páginas nesta lista.",
+                    14f,
+                    muted
+                ).apply {
+                    setPadding(0, dp(18), 0, 0)
+                }
+            )
+        } else {
+            items.asReversed().forEach { url ->
+                addHomeCard(page, url, "Toca para abrir esta página.") {
+                    loadPage(url)
                 }
             }
         }
+
+        content.addView(
+            ScrollView(this).apply {
+                addView(page)
+            },
+            FrameLayout.LayoutParams(-1, -1)
+        )
     }
 
-    private fun navigateToInput() {
-        val query = addressBar.text.toString().trim()
-        if (query.isNotEmpty()) {
-            loadUrl(resolveAddress(query))
+    private fun showMenu(anchor: View) {
+        val popup = PopupMenu(this, anchor)
+
+        popup.menu.add("Início")
+        popup.menu.add("Favoritos")
+        popup.menu.add("Histórico")
+        popup.menu.add("Guardar página")
+        popup.menu.add("Sobre o Deff Browser")
+
+        popup.setOnMenuItemClickListener { item ->
+            when (item.title.toString()) {
+                "Início" -> showHome()
+                "Favoritos" -> showFavorites()
+                "Histórico" -> showHistory()
+                "Guardar página" -> saveFavorite()
+                "Sobre o Deff Browser" -> {
+                    android.app.AlertDialog.Builder(this)
+                        .setTitle("Deff Browser")
+                        .setMessage(
+                            "Deff Browser 1.2.0\n\n" +
+                            "Uma experiência de navegação moderna."
+                        )
+                        .setPositiveButton("OK", null)
+                        .show()
+                }
+            }
+            true
+        }
+
+        popup.show()
+    }
+
+    @Deprecated("Deprecated in Android")
+    override fun onBackPressed() {
+        if (::webView.isInitialized && webView.canGoBack()) {
+            webView.goBack()
+        } else {
+            showHome()
         }
     }
 
-    private fun resolveAddress(value: String): String {
-        if (value.startsWith("https://") || value.startsWith("http://")) {
-            return value
+    override fun onDestroy() {
+        if (::webView.isInitialized) {
+            webView.stopLoading()
+            webView.destroy()
         }
-
-        if (value.contains(" ") || !value.contains(".")) {
-            return "https://www.google.com/search?q=" +
-                Uri.encode(value)
-        }
-
-        return "https://$value"
+        super.onDestroy()
     }
-
-    private fun loadUrl(url: String) {
-        val cleanUrl = url.trim()
-        if (cleanUrl.isEmpty()) return
-
-        showingWebPage = true
-        homePanel.visibility = View.GONE
-        webView.visibility = View.VISIBLE
-
-        currentUrl = cleanUrl
-        addressBar.setText(cleanUrl)
-
-        val imm = getSystemService(Context.INPUT_METHOD_SERVICE)
-            as InputMethodManager
-        imm.hideSoftInputFromWindow(addressBar.windowToken, 0)
-
-      
+}
