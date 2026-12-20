@@ -1,47 +1,41 @@
-# Deff Browser 2.0.1
+# Deff Browser 2.1.0
 
-Navegador Android nativo em Kotlin e WebView. Esta versão amplia a base 2.0.0 existente; não é uma reescrita do projeto.
+Navegador Android nativo em Kotlin e WebView, evoluído a partir da base 2.0.1.
 
-## Funcionalidades incluídas
+## Funcionalidades
 
 - Interface escura, pesquisa/endereço, barra superior ou inferior e indicador de carregamento.
-- Página inicial com oito atalhos e páginas recentes.
-- Até 12 separadores, com grelha de separadores.
-- Histórico persistente com datas para novas visitas e limpeza de parâmetros comuns de rastreio.
-- Favoritos com remoção individual.
-- Centro de capturas com filtros para imagens, vídeos e áudio, pré-visualização abrindo o conteúdo no separador atual e transferência.
-- Transferências com percentagem, quantidade transferida, velocidade estimada, tempo restante estimado, cancelar e repetir quando o endereço de origem está disponível.
-- Pesquisa por voz através do serviço de reconhecimento de voz disponível no Android.
-- Pesquisa de imagens através da pesquisa Google Imagens.
-- Modo de leitura simplificado baseado no texto principal da página.
-- Tradução de páginas através do Google Tradutor.
-- Reprodução de vídeo em ecrã inteiro no WebView.
-- Proteção contra pop-ups, lista de domínios publicitários/rastreadores e lista personalizada de domínios.
-- Desativação de JavaScript por domínio escolhido pelo utilizador.
-- Ajuste do tamanho do texto das páginas.
+- Página inicial, atalhos, separadores, histórico persistente e favoritos.
+- Captura de multimédia detetável pela página, com filtros e pré-visualização.
+- Transferências HTTP/HTTPS geridas pela aplicação, com progresso, cancelamento, pausa e retoma por HTTP Range quando o servidor suporta intervalos.
+- Persistência dos registos e dos ficheiros parciais; após reiniciar a aplicação, tarefas interrompidas são recuperadas em pausa.
+- Se o servidor não aceitar Range, a retoma reinicia o ficheiro desde o início em vez de anexar dados incorretos.
+- Captura HLS VOD não encriptado: seleciona a variante de maior largura de banda numa playlist master simples, descarrega segmentos e concatena TS ou fMP4 com segmento de inicialização.
+- Proteções contra pop-ups, filtro de domínios publicitários/rastreadores e domínios personalizados.
+- Desativação de JavaScript por domínio, ajuste de texto, modo de leitura, tradução, pesquisa de imagens e pesquisa por voz.
 
-## Limitações conhecidas
+## Limitações importantes
 
-- A API Android `DownloadManager` não permite implementar pausa e retoma fiáveis nesta aplicação. Existem ações de cancelar e repetir, mas não botões falsos de pausa/retoma.
-- A captura de multimédia deteta URLs que a página disponibiliza ao DOM ou à lista de recursos. Não consegue garantir captura de fluxos DRM, segmentos protegidos, URLs `blob:` ou conteúdo que o site não expõe.
-- O modo de leitura é uma extração simplificada; páginas muito dinâmicas podem não fornecer o artigo correto.
-- A tradução e a pesquisa de imagens dependem dos serviços externos e de ligação à Internet.
-- A pesquisa por voz depende de um serviço de reconhecimento instalado/disponível no dispositivo.
-- O bloqueio de JavaScript por domínio desativa o JavaScript da página inteira e pode impedir o funcionamento de alguns sites.
-- Navegação privada com isolamento real de cookies/perfis ainda não está incluída. Não é apresentada como modo privado para evitar prometer uma proteção que o WebView padrão não garante.
-- O filtro publicitário usa uma lista de domínios conhecidos; não é um bloqueador universal.
+- A pausa/retoma aplica-se às transferências HTTP/HTTPS geridas pelo gestor interno. A retoma depende de o servidor suportar `Range` e confirmar `206 Partial Content`/`Content-Range`; caso contrário, o download reinicia do início.
+- A captura HLS aceita VOD não encriptado e segmentos TS ou fMP4 simples. Não processa DRM, chaves de encriptação, live, byte ranges, descontinuidades, nem faixas de áudio/vídeo separadas. Esses casos são recusados, sem tentativa de contornar proteções.
+- A captura HLS ainda é executada como operação própria e não tem pausa/retoma por segmento no gestor de transferências.
+- A captura de multimédia depende de URLs expostos pela página/WebView; não garante acesso a `blob:`, DRM ou conteúdo que o site não disponibiliza.
+- O modo de leitura é uma extração simplificada. A tradução e pesquisa de imagens dependem de serviços externos.
+- O bloqueio JavaScript por domínio pode impedir o funcionamento de sites. O filtro publicitário não é universal.
+- Não existe isolamento completo de perfis/cookies para navegação privada; por isso, não é anunciado um modo privado isolado.
 
-## Compilação
+## Ambiente de compilação
 
-- Android Gradle Plugin: 8.7.3
-- Kotlin: 2.0.21
-- Gradle: 8.9
-- Java: 17
-- compileSdk: 35
-- minSdk: 23
-- targetSdk: 35
+- Android Gradle Plugin 8.7.3
+- Kotlin 2.0.21
+- Gradle 8.9
+- Java 17, compileSdk 35, minSdk 23, targetSdk 35
+- AndroidX Core 1.15.0 (FileProvider para abrir ficheiros guardados)
 - applicationId: `com.deff.browser`
 
-Comando de compilação: `./gradlew assembleDebug`
+Compilar com `./gradlew assembleDebug` num ambiente com Android SDK 35 e acesso aos repositórios Maven/Google.
 
-A compilação Android precisa de ser executada num ambiente com Android SDK 35 e Gradle configurados. O ZIP inclui os ficheiros de projeto e o código-fonte, mas preserva os ficheiros locais do Gradle Wrapper que já existem no repositório.
+
+## Deff Browser 2.1.2 — HLS no gestor
+
+A captura HLS VOD suportada usa agora o mesmo gestor persistente das transferências normais, com pausa, retoma por segmento (HTTP Range), cancelamento, recuperação e junção ordenada. Consulte `RELATORIO-HLS-2.1.2.md` para formatos suportados, limitações e validação. A compilação Android e os testes em dispositivo ainda têm de ser executados.

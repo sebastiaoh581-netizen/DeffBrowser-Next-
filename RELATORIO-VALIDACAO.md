@@ -1,21 +1,27 @@
-# Relatório de revisão — Deff Browser 2.0.1
+# Relatório de revisão — Deff Browser 2.1.0
 
-## Revisões efetuadas
+## Alterações desta versão
 
-- Conferência da estrutura Android, namespace e `applicationId` (`com.deff.browser`).
-- Conferência das versões de AGP, Kotlin, Gradle, Java e SDK configuradas.
-- Verificação sintática do ficheiro Kotlin com o compilador local disponível; não foram detetados erros de sintaxe.
-- Verificação de balanceamento de chaves/parênteses e ausência de métodos duplicados.
-- Leitura/validação dos ficheiros XML do Manifest e dos estilos.
-- Leitura/validação da estrutura YAML do Codemagic.
-- Revisão dos fluxos de navegação, separadores, histórico, favoritos, bloqueio de JavaScript, multimédia e transferências.
+- Substituído o início de novas transferências HTTP/HTTPS pelo gestor interno `ResumableTransferManager`.
+- Implementados estados persistentes, ficheiros parciais, pausa por interrupção da ligação e retoma com `Range` validado através de `206 Partial Content` e `Content-Range`.
+- Se o servidor ignorar Range, o gestor reinicia a transferência desde zero; não acrescenta uma resposta completa ao ficheiro parcial.
+- Adicionadas ações reais de pausar, retomar, cancelar e abrir ficheiros, com `FileProvider`.
+- Melhorada a captura HLS para escolher uma variante de maior largura de banda numa playlist master simples e para recusar casos não suportados (DRM/chaves, live, byte range, descontinuidade e áudio separado).
+- Atualizados Manifest, caminhos do FileProvider, dependência AndroidX Core, versão e documentação.
 
-## O que não foi possível validar aqui
+## Verificações executadas neste ambiente
 
-Este ambiente não tem Android SDK, `android.jar` nem Gradle instalado e não consegue aceder à Internet para instalar esses componentes. Por isso, não foi possível executar `./gradlew assembleDebug`, Android Lint, instalar a APK ou testar o WebView num dispositivo/emulador.
+- XML do AndroidManifest, `res/xml/file_paths.xml` e `res/values/styles.xml`: parse XML com sucesso.
+- Inspeção estática da integração e dos fluxos de estado.
+- Tentativa de compilação com `kotlinc`: não pode resolver APIs Android/AndroidX porque este ambiente não inclui `android.jar` nem o classpath Android; por isso, não constitui uma compilação Android válida.
+- Tentativa anterior de `./gradlew assembleDebug --offline --no-daemon`: bloqueada porque a distribuição Gradle 8.9 não está em cache e o ambiente não consegue resolver `services.gradle.org` por DNS.
 
-A análise com `kotlinc` sem Android SDK serve apenas para verificar a sintaxe Kotlin. As referências Android ficam por resolver nesse ambiente; isso não significa que a compilação Android tenha sido concluída.
+## Não validado
 
-## Verificação obrigatória antes de instalar
+- Não foi possível executar `assembleDebug`, Android Lint, instalar a APK ou testar em emulador/dispositivo neste ambiente.
+- Não foram executados testes reais contra servidores HTTP que suportem e que não suportem Range, nem testes reais de playlists HLS.
+- A captura HLS continua sem pausa/retoma integrada no gestor interno e sem multiplexação de faixas separadas.
 
-Executar o workflow `deff-browser-android` no Codemagic e confirmar que termina em sucesso. Só depois instalar a APK de teste. Se o Codemagic apresentar um erro, guardar o log completo para corrigir a causa no ficheiro completo, sem fazer alterações manuais linha a linha.
+## Passo obrigatório de validação
+
+Executar `./gradlew assembleDebug` no Codemagic ou num ambiente Android configurado. Depois, testar uma transferência HTTP normal, pausa, retoma, reinício da aplicação e uma transferência servida sem suporte a Range. Testar HLS apenas com uma playlist VOD não encriptada e compatível com as limitações descritas.
