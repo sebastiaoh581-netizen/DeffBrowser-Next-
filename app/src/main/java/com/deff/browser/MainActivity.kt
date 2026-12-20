@@ -38,6 +38,12 @@ import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONArray
 import java.io.ByteArrayInputStream
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.Locale
 import java.util.Date
 import java.text.SimpleDateFormat
@@ -80,6 +86,11 @@ class MainActivity : Activity() {
     private val favorites = mutableListOf<String>()
     private val capturedMedia = mutableListOf<MediaItem>()
     private val downloadIds = mutableListOf<Long>()
+    private val resumableTransfers by lazy {
+        ResumableTransferManager(this).also { manager ->
+            manager.onChanged = { runOnUiThread { if (currentScreen == "downloads") showDownloadsInfo() } }
+        }
+    }
     private val customBlockedHosts = java.util.concurrent.ConcurrentSkipListSet<String>()
     private val customJavaScriptBlockedHosts = java.util.concurrent.ConcurrentSkipListSet<String>()
     private val blockedRequestCount = AtomicInteger(0)
@@ -117,6 +128,9 @@ class MainActivity : Activity() {
 
     private val downloadSamples = mutableMapOf<Long, Pair<Long, Long>>()
     private val downloadRows = mutableListOf<DownloadRowView>()
+    private data class LocalDownloadRow(val id: Long, val status: TextView, val progress: ProgressBar)
+    private val localDownloadRows = mutableListOf<LocalDownloadRow>()
+    private val hlsSavedFiles = mutableListOf<String>()
     private val downloadUiHandler = Handler(Looper.getMainLooper())
     private val downloadUiRefresh = object : Runnable {
         override fun run() {
@@ -140,8 +154,28 @@ class MainActivity : Activity() {
                     else needsRebuild = true
                 }
             }
+            var hasLocalActive = false
+            localDownloadRows.toList().forEach { row ->
+                val task = resumableTransfers.get(row.id)
+                if (task == null) {
+                    row.status.text = "Registo indisponível"
+                    row.progress.progress = 0
+                } else {
+                    val pct = if (task.total > 0L) " · ${((task.bytes * 100L) / task.total).toInt().coerceIn(0, 100)}%" else ""
+                    row.status.text = when (task.state) {
+                        ResumableTransferManager.State.QUEUED -> "Na fila"
+                        ResumableTransferManager.State.RUNNING -> "A transferir"
+                        ResumableTransferManager.State.PAUSED -> "Em pausa"
+                        ResumableTransferManager.State.COMPLETE -> "Concluída"
+                        ResumableTransferManager.State.FAILED -> "Falhou: ${task.error ?: "erro de rede"}"
+                        ResumableTransferManager.State.CANCELLED -> "Cancelada"
+                    } + (if (task.isHls && task.state != ResumableTransferManager.State.COMPLETE) " · Segmento ${task.hlsIndex + 1}/${task.hlsSegments.size}" else "") + pct + " · ${formatBytes(task.bytes)}" + if (task.total > 0L) "/${formatBytes(task.total)}" else ""
+                    row.progress.progress = if (task.total > 0L) ((task.bytes * 100L) / task.total).toInt().coerceIn(0, 100) else 0
+                    if (task.state == ResumableTransferManager.State.RUNNING || task.state == ResumableTransferManager.State.QUEUED) hasLocalActive = true
+                }
+            }
             if (needsRebuild) showDownloadsInfo()
-            else if (hasActiveDownloads) downloadUiHandler.postDelayed(this, 1200L)
+            else if (hasActiveDownloads || hasLocalActive) downloadUiHandler.postDelayed(this, 1200L)
         }
     }
 
@@ -289,6 +323,7 @@ class MainActivity : Activity() {
         } catch (_: Exception) { }
         favorites.addAll(readStringList("favorites"))
         downloadIds.addAll(readLongList("downloads"))
+        hlsSavedFiles.addAll(readStringList("hls_saved_files").filter { File(it).exists() })
         customBlockedHosts.addAll(readStringList("custom_blocked_hosts"))
         customJavaScriptBlockedHosts.addAll(readStringList("custom_js_blocked_hosts"))
         webTextZoom = preferences.getInt("web_text_zoom", 100).coerceIn(70, 150)
@@ -1611,30 +1646,138 @@ class MainActivity : Activity() {
                 showMessage("Este tipo de endereço não pode ser transferido.")
                 return null
             }
-            val fileName = safeFileName(url, contentDisposition)
-            val request = DownloadManager.Request(Uri.parse(url)).apply {
-                setTitle(fileName)
-                setDescription("Transferência pelo Deff Browser")
-                setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                setDestinationInExternalFilesDir(this@MainActivity, Environment.DIRECTORY_DOWNLOADS, fileName)
-                setAllowedOverMetered(true)
-                setAllowedOverRoaming(false)
-                if (!mimeType.isNullOrBlank()) setMimeType(mimeType)
-                if (!userAgent.isNullOrBlank()) addRequestHeader("User-Agent", userAgent)
-                if (!referer.isNullOrBlank()) addRequestHeader("Referer", referer)
-                val cookie = CookieManager.getInstance().getCookie(url)
-                if (!cookie.isNullOrBlank()) addRequestHeader("Cookie", cookie)
+            if (url.substringBefore('?').endsWith(".m3u8", ignoreCase = true)) {
+                enqueueHlsDownload(url, userAgent, referer)
+                return null
             }
-            val manager = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-            val id = manager.enqueue(request)
-            downloadIds.add(id)
-            saveLongList("downloads", downloadIds)
-            showMessage("Transferência iniciada.")
+            val fileName = safeFileName(url, contentDisposition)
+            val cookie = CookieManager.getInstance().getCookie(url)
+            val id = resumableTransfers.enqueue(url, fileName, mimeType, userAgent, referer, cookie)
+            showMessage("Transferência iniciada com pausa e retoma disponíveis.")
             return id
         } catch (_: Exception) {
             showMessage("Não foi possível iniciar a transferência.")
             return null
         }
+    }
+
+
+    /** Adds a supported HLS VOD playlist to the same persistent transfer queue as ordinary downloads. */
+    private fun enqueueHlsDownload(playlistUrl: String, userAgent: String?, referer: String?) {
+        showMessage("A analisar a playlist HLS…")
+        Thread {
+            try {
+                val cookie = CookieManager.getInstance().getCookie(playlistUrl)
+                var effectiveUrl = playlistUrl
+                var lines = readHttpText(effectiveUrl, userAgent, referer, cookie)
+                    .lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+                if (lines.firstOrNull() != "#EXTM3U") throw IllegalStateException("Playlist HLS inválida.")
+                if (lines.any { it.startsWith("#EXT-X-SESSION-KEY") }) throw IllegalStateException("Chaves de sessão/DRM não são suportadas.")
+                if (lines.any { it.startsWith("#EXT-X-MEDIA:TYPE=AUDIO") && it.contains("URI=") }) {
+                    throw IllegalStateException("Áudio separado ainda não é suportado.")
+                }
+                if (lines.any { it.startsWith("#EXT-X-STREAM-INF") }) {
+                    val variants = mutableListOf<Pair<Long, String>>()
+                    lines.forEachIndexed { index, line ->
+                        if (line.startsWith("#EXT-X-STREAM-INF")) {
+                            val uri = lines.drop(index + 1).firstOrNull { !it.startsWith("#") }
+                            if (uri != null) {
+                                val bandwidth = Regex("BANDWIDTH=(\\d+)").find(line)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
+                                variants.add(bandwidth to URL(URL(effectiveUrl), uri).toString())
+                            }
+                        }
+                    }
+                    effectiveUrl = variants.maxByOrNull { it.first }?.second
+                        ?: throw IllegalStateException("A playlist master não contém variantes válidas.")
+                    lines = readHttpText(effectiveUrl, userAgent, referer, cookie)
+                        .lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+                }
+                if (lines.firstOrNull() != "#EXTM3U") throw IllegalStateException("Variante HLS inválida.")
+                if (lines.any { it.startsWith("#EXT-X-SESSION-KEY") }) throw IllegalStateException("Chaves de sessão/DRM não são suportadas.")
+                if (lines.none { it == "#EXT-X-ENDLIST" }) throw IllegalStateException("A playlist é live ou ainda não terminou.")
+                if (lines.any { it.startsWith("#EXT-X-KEY") && !it.contains("METHOD=NONE") }) {
+                    throw IllegalStateException("Conteúdo encriptado não é suportado.")
+                }
+                if (lines.any { it.startsWith("#EXT-X-BYTERANGE") || it.startsWith("#EXT-X-DISCONTINUITY") }) {
+                    throw IllegalStateException("BYTERANGE e descontinuidades ainda não são suportados.")
+                }
+                val mapLine = lines.firstOrNull { it.startsWith("#EXT-X-MAP:") }
+                if (mapLine?.contains("BYTERANGE=") == true) throw IllegalStateException("Init segment com BYTERANGE não suportado.")
+                val mapUri = mapLine?.let { Regex("URI=\"([^\"]+)\"").find(it)?.groupValues?.get(1) }
+                if (mapLine != null && mapUri.isNullOrBlank()) throw IllegalStateException("EXT-X-MAP sem URI válida.")
+                val names = lines.filter { !it.startsWith("#") }
+                if (names.isEmpty()) throw IllegalStateException("A playlist não contém segmentos.")
+                val segmentUris = names.map { URL(URL(effectiveUrl), it).toString() }
+                val firstPath = URL(segmentUris.first()).path.lowercase(Locale.ROOT)
+                val extension = when {
+                    mapUri != null -> "mp4"
+                    firstPath.endsWith(".m4s") || firstPath.endsWith(".mp4") -> throw IllegalStateException("fMP4 requer um segmento de inicialização EXT-X-MAP.")
+                    firstPath.endsWith(".ts") -> "ts"
+                    firstPath.endsWith(".aac") -> "aac"
+                    firstPath.endsWith(".mp3") -> "mp3"
+                    else -> throw IllegalStateException("Formato de segmento HLS não suportado.")
+                }
+                val valid = segmentUris.all { uri ->
+                    val path = URL(uri).path.lowercase(Locale.ROOT)
+                    when (extension) {
+                        "mp4" -> path.endsWith(".m4s") || path.endsWith(".mp4")
+                        "ts" -> path.endsWith(".ts")
+                        "aac" -> path.endsWith(".aac")
+                        "mp3" -> path.endsWith(".mp3")
+                        else -> false
+                    }
+                }
+                if (!valid) throw IllegalStateException("Formato ou mistura de segmentos não suportado.")
+                val ordered = mutableListOf<String>()
+                if (mapUri != null) ordered.add(URL(URL(effectiveUrl), mapUri).toString())
+                ordered.addAll(segmentUris)
+                val name = safeFileName(playlistUrl, null).substringBeforeLast('.', "video")
+                val id = resumableTransfers.enqueueHls(playlistUrl, name, extension, ordered, userAgent, referer, cookie)
+                runOnUiThread {
+                    showMessage("HLS adicionado às transferências. Podes pausar, retomar ou cancelar.")
+                    if (currentScreen == "downloads") showDownloadsInfo()
+                }
+            } catch (e: Exception) {
+                runOnUiThread { showMessage("Não foi possível adicionar HLS: ${e.message ?: "erro de playlist"}") }
+            }
+        }.start()
+    }
+
+    private fun readHttpText(url: String, userAgent: String?, referer: String?, cookie: String?): String {
+        val connection = (URL(url).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 20000
+            readTimeout = 30000
+            instanceFollowRedirects = true
+            setRequestProperty("User-Agent", userAgent ?: WebSettings.getDefaultUserAgent(this@MainActivity))
+            if (!referer.isNullOrBlank()) setRequestProperty("Referer", referer)
+            (cookie ?: CookieManager.getInstance().getCookie(url))?.takeIf { it.isNotBlank() }?.let { setRequestProperty("Cookie", it) }
+        }
+        try {
+            if (connection.responseCode !in 200..299) throw IllegalStateException("Servidor respondeu HTTP ${connection.responseCode}.")
+            return BufferedReader(InputStreamReader(connection.inputStream, Charsets.UTF_8)).use { it.readText() }
+        } finally { connection.disconnect() }
+    }
+
+    private fun copyHttpTo(url: String, sink: FileOutputStream, userAgent: String?, referer: String?, cookie: String?) {
+        val connection = (URL(url).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 20000
+            readTimeout = 45000
+            instanceFollowRedirects = true
+            setRequestProperty("User-Agent", userAgent ?: WebSettings.getDefaultUserAgent(this@MainActivity))
+            if (!referer.isNullOrBlank()) setRequestProperty("Referer", referer)
+            (cookie ?: CookieManager.getInstance().getCookie(url))?.takeIf { it.isNotBlank() }?.let { setRequestProperty("Cookie", it) }
+        }
+        try {
+            if (connection.responseCode !in 200..299) throw IllegalStateException("Segmento recusado: HTTP ${connection.responseCode}.")
+            connection.inputStream.use { input ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    sink.write(buffer, 0, count)
+                }
+            }
+        } finally { connection.disconnect() }
     }
 
     private fun safeFileName(url: String, disposition: String?): String {
@@ -1760,13 +1903,83 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun openLocalTransfer(path: String, mime: String?) {
+        val file = File(path)
+        if (!file.exists()) { showMessage("O ficheiro já não está disponível."); return }
+        try {
+            val uri = if (Build.VERSION.SDK_INT >= 24) {
+                androidx.core.content.FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+            } else Uri.fromFile(file)
+            startActivity(Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, mime ?: "*/*")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            })
+        } catch (_: Exception) { showMessage("Não existe uma aplicação compatível para abrir este ficheiro.") }
+    }
+
     private fun showDownloadsInfo() {
         downloadUiHandler.removeCallbacks(downloadUiRefresh)
         downloadRows.clear()
+        localDownloadRows.clear()
         val page = pageContainer()
         addPageHeading(page, "Transferências", "Progresso, velocidade e ações disponíveis para os ficheiros.")
+        val localTasks = resumableTransfers.all()
+        localTasks.forEach { task ->
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = rounded(surfaceColor, 14, dividerColor)
+                setPadding(dp(13), dp(12), dp(13), dp(12))
+            }
+            card.addView(text(task.name, 13f, primaryText, true).apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END })
+            val percent = if (task.total > 0L) " · ${((task.bytes * 100L) / task.total).toInt().coerceIn(0, 100)}%" else ""
+            val details = when (task.state) {
+                ResumableTransferManager.State.QUEUED -> "Na fila"
+                ResumableTransferManager.State.RUNNING -> "A transferir"
+                ResumableTransferManager.State.PAUSED -> "Em pausa"
+                ResumableTransferManager.State.COMPLETE -> "Concluída"
+                ResumableTransferManager.State.FAILED -> "Falhou: ${task.error ?: "erro de rede"}"
+                ResumableTransferManager.State.CANCELLED -> "Cancelada"
+            }
+            val hlsProgress = if (task.isHls && task.state != ResumableTransferManager.State.COMPLETE) " · Segmento ${task.hlsIndex + 1}/${task.hlsSegments.size}" else ""
+            val statusView = text(details + hlsProgress + percent + " · ${formatBytes(task.bytes)}" + if (task.total > 0L) "/${formatBytes(task.total)}" else "", 10f, secondaryText).apply { setPadding(0, dp(6), 0, dp(8)) }
+            card.addView(statusView)
+            val progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+                max = 100; isIndeterminate = task.total <= 0L
+                this.progress = if (task.total > 0L) ((task.bytes * 100L) / task.total).toInt().coerceIn(0, 100) else 0
+            }
+            card.addView(progress, LinearLayout.LayoutParams(-1, dp(6)))
+            val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END; setPadding(0, dp(8), 0, 0) }
+            when (task.state) {
+                ResumableTransferManager.State.RUNNING, ResumableTransferManager.State.QUEUED -> actions.addView(text("PAUSAR", 10f, accentCyan, true).apply { setPadding(dp(12), dp(8), dp(12), dp(8)); setOnClickListener { resumableTransfers.pause(task.id); showDownloadsInfo() } })
+                ResumableTransferManager.State.PAUSED, ResumableTransferManager.State.FAILED -> actions.addView(text("RETOMAR", 10f, accentCyan, true).apply { setPadding(dp(12), dp(8), dp(12), dp(8)); setOnClickListener { resumableTransfers.resume(task.id); showDownloadsInfo() } })
+                ResumableTransferManager.State.COMPLETE -> actions.addView(text("ABRIR", 10f, accentCyan, true).apply { setPadding(dp(12), dp(8), dp(12), dp(8)); setOnClickListener { openLocalTransfer(task.finalPath, task.mime) } })
+                else -> Unit
+            }
+            if (task.state != ResumableTransferManager.State.COMPLETE) actions.addView(text("CANCELAR", 10f, accentCyan, true).apply { setPadding(dp(12), dp(8), dp(12), dp(8)); setOnClickListener { resumableTransfers.cancel(task.id); showDownloadsInfo() } })
+            card.addView(actions)
+            page.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+            localDownloadRows.add(LocalDownloadRow(task.id, statusView, progress))
+        }
+        hlsSavedFiles.toList().forEach { path ->
+            val file = File(path)
+            if (file.exists()) {
+                addActionRow(page, file.name, "Vídeo HLS guardado · ${formatBytes(file.length())}", "▶") {
+                    openLocalTransfer(path, if (file.extension.equals("mp4", true)) "video/mp4" else "video/mp2t")
+                }
+                addActionRow(page, "Eliminar ${file.name}", "Apagar este ficheiro HLS do armazenamento da aplicação", "×") {
+                    if (file.delete()) {
+                        hlsSavedFiles.remove(path)
+                        saveStringList("hls_saved_files", hlsSavedFiles)
+                        showDownloadsInfo()
+                    } else showMessage("Não foi possível eliminar o ficheiro.")
+                }
+            } else {
+                hlsSavedFiles.remove(path)
+                saveStringList("hls_saved_files", hlsSavedFiles)
+            }
+        }
         val available = downloadIds.mapNotNull { getDownloadInfo(it) }
-        if (available.isEmpty()) {
+        if (available.isEmpty() && localTasks.isEmpty() && hlsSavedFiles.none { File(it).exists() }) {
             page.addView(text("Ainda não existem transferências registadas.", 13f, secondaryText))
         } else {
             available.asReversed().forEach { info ->
@@ -1815,6 +2028,9 @@ class MainActivity : Activity() {
         }
         addActionRow(page, "Atualizar lista", "Consultar novamente as transferências", "↻") { showDownloadsInfo() }
         addActionRow(page, "Limpar registos concluídos ou falhados", "Remove os registos locais; não apaga ficheiros já guardados", "×") {
+            resumableTransfers.removeFinished()
+            hlsSavedFiles.clear()
+            saveStringList("hls_saved_files", hlsSavedFiles)
             downloadIds.toList().forEach { id ->
                 val info = getDownloadInfo(id)
                 if (info == null || info.status == DownloadManager.STATUS_SUCCESSFUL || info.status == DownloadManager.STATUS_FAILED) {
@@ -1826,7 +2042,8 @@ class MainActivity : Activity() {
             showDownloadsInfo()
         }
         scrollPanel(page, "downloads")
-        if (available.any { it.status == DownloadManager.STATUS_RUNNING || it.status == DownloadManager.STATUS_PENDING || it.status == DownloadManager.STATUS_PAUSED }) {
+        if (available.any { it.status == DownloadManager.STATUS_RUNNING || it.status == DownloadManager.STATUS_PENDING || it.status == DownloadManager.STATUS_PAUSED } ||
+            localTasks.any { it.state == ResumableTransferManager.State.RUNNING || it.state == ResumableTransferManager.State.QUEUED }) {
             downloadUiHandler.postDelayed(downloadUiRefresh, 1200L)
         }
     }
@@ -1978,7 +2195,21 @@ class MainActivity : Activity() {
     // DEFINIÇÕES E SOBRE
     private fun showSettings() {
         val page = pageContainer()
-        addPageHeading(page, "Definições", "Preferências guardadas neste dispositivo.")
+        addPageHeading(page, "Definições", "Cada grupo de opções tem o seu próprio ecrã.")
+        addActionRow(page, "Aparência e navegação", "Posição da barra e organização do navegador") { showAppearanceSettings() }
+        addActionRow(page, "Leitura", "Tamanho do texto das páginas") { showReadingSettings() }
+        addActionRow(page, "Centro de proteção", "Pop-ups, filtros e JavaScript por domínio") { showProtection() }
+        addActionRow(page, "Capturas multimédia", "Vídeos, músicas e imagens detetados") { showCaptureList() }
+        addActionRow(page, "Transferências", "Progresso, pausa, retoma e ficheiros guardados") { showDownloadsInfo() }
+        addActionRow(page, "Histórico", "Consultar ou limpar os endereços visitados") { showSimpleList("Histórico", history) }
+        addActionRow(page, "Favoritos", "Consultar ou remover páginas guardadas") { showSimpleList("Favoritos", favorites) }
+        addActionRow(page, "Sobre o Deff Browser", "Versão e informação da aplicação") { showAbout() }
+        scrollPanel(page, "settings")
+    }
+
+    private fun showAppearanceSettings() {
+        val page = pageContainer()
+        addPageHeading(page, "Aparência e navegação", "Organização dos controlos do navegador.")
         addToggleRow(page, "Barra inferior", "Colocar o cabeçalho e a pesquisa na parte inferior.", toolbarAtBottom) {
             toolbarAtBottom = !toolbarAtBottom
             preferences.edit().putBoolean("toolbar_bottom", toolbarAtBottom).apply()
@@ -1986,42 +2217,24 @@ class MainActivity : Activity() {
             if (currentScreen == "web" && !webView.url.isNullOrBlank()) attachActiveWebView() else showHome()
             showMessage("Posição da barra atualizada.")
         }
-        addActionRow(page, "Centro de proteção", "Pop-ups, filtros e domínios personalizados") { showProtection() }
-        addActionRow(page, "Centro de capturas", "Vídeos, músicas e imagens detetados") { scanMedia() }
-        addActionRow(page, "Transferências", "Consultar ficheiros e estado") { showDownloadsInfo() }
-        addSectionLabel(page, "Leitura")
-        addActionRow(page, "Diminuir texto (${webTextZoom}%)", "Reduzir o tamanho do texto nas páginas", "−") {
-            webTextZoom = (webTextZoom - 10).coerceAtLeast(70)
-            applyTextZoom(); showSettings()
+        addActionRow(page, "Voltar às definições", "Regressar ao menu principal", "‹") { showSettings() }
+        scrollPanel(page, "settings-appearance")
+    }
+
+    private fun showReadingSettings() {
+        val page = pageContainer()
+        addPageHeading(page, "Leitura", "Ajusta o tamanho do texto nas páginas web.")
+        addActionRow(page, "Diminuir texto (${webTextZoom}%)", "Reduzir em 10 pontos", "−") {
+            webTextZoom = (webTextZoom - 10).coerceAtLeast(70); applyTextZoom(); showReadingSettings()
         }
-        addActionRow(page, "Aumentar texto (${webTextZoom}%)", "Aumentar o tamanho do texto nas páginas", "+") {
-            webTextZoom = (webTextZoom + 10).coerceAtMost(150)
-            applyTextZoom(); showSettings()
+        addActionRow(page, "Aumentar texto (${webTextZoom}%)", "Aumentar em 10 pontos", "+") {
+            webTextZoom = (webTextZoom + 10).coerceAtMost(150); applyTextZoom(); showReadingSettings()
         }
-        addActionRow(page, "Repor tamanho do texto", "Voltar ao tamanho normal", "↺") {
-            webTextZoom = 100; applyTextZoom(); showSettings()
+        addActionRow(page, "Repor tamanho do texto", "Voltar a 100%", "↺") {
+            webTextZoom = 100; applyTextZoom(); showReadingSettings()
         }
-        addActionRow(page, "Limpar histórico", "Apagar os endereços visitados", "×") {
-            history.clear()
-            historyTimestamps.clear()
-            saveStringList("history", history)
-            saveHistoryTimestamps()
-            showMessage("Histórico apagado.")
-            showSettings()
-        }
-        addActionRow(page, "Limpar favoritos", "Remover todos os favoritos guardados", "×") {
-            favorites.clear()
-            saveStringList("favorites", favorites)
-            showMessage("Favoritos apagados.")
-            showSettings()
-        }
-        addActionRow(page, "Limpar dados de captura", "Remover a lista de conteúdos detetados", "×") {
-            capturedMedia.clear()
-            saveCapturedMedia()
-            showMessage("Lista de capturas limpa.")
-            showSettings()
-        }
-        scrollPanel(page, "settings")
+        addActionRow(page, "Voltar às definições", "Regressar ao menu principal", "‹") { showSettings() }
+        scrollPanel(page, "settings-reading")
     }
 
     private fun applyTextZoom() {
@@ -2041,7 +2254,7 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER
             setPadding(0, dp(18), 0, dp(8))
         })
-        page.addView(text("Versão 2.0.1", 13f, accentCyan, true).apply { gravity = Gravity.CENTER })
+        page.addView(text("Versão 2.1.1", 13f, accentCyan, true).apply { gravity = Gravity.CENTER })
         page.addView(text(
             "Navegador Android com separadores, histórico, favoritos, transferências, deteção de multimédia e filtros de proteção configuráveis.",
             13f,
