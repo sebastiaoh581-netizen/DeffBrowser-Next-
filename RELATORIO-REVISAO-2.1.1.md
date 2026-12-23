@@ -1,3 +1,5 @@
+> Nota histórica: este relatório descreve a versão anterior à migração completa para GeckoView; não descreve a arquitetura atual do Deff Browser A.
+
 # Deff Browser 2.1.1 — Relatório de correções e validação
 
 ## Correções desta revisão
