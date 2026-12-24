@@ -1,18 +1,17 @@
 plugins {
     id 'com.android.application'
-    id 'org.jetbrains.kotlin.android'
 }
 
 android {
-    namespace 'com.deff.browser'
-    compileSdk 35
+    namespace 'com.deff.browsera'
+    compileSdk 37
 
     defaultConfig {
-        applicationId 'com.deff.browser'
+        applicationId 'com.deff.browsera'
         minSdk 23
         targetSdk 35
-        versionCode 9
-        versionName '2.1.2'
+        versionCode 10
+        versionName '1.0.0'
     }
 
     compileOptions {
@@ -20,12 +19,11 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
 
-    kotlinOptions {
-        jvmTarget = '17'
-    }
 }
 
 
 dependencies {
     implementation 'androidx.core:core:1.15.0'
+    // GeckoView engine for every normal and private browser tab.
+    implementation 'org.mozilla.geckoview:geckoview:162.0.20261214154921'
 }
