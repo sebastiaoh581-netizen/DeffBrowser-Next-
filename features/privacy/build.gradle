@@ -1,0 +1,16 @@
+plugins { id 'com.android.library' }
+android {
+    namespace 'com.deff.browsera.features.privacy'
+    compileSdk 37
+    compileSdkMinor 2
+    defaultConfig { minSdk 26 }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+dependencies {
+    implementation project(':core:common')
+    implementation project(':core:browser-engine')
+    implementation project(':engines:security')
+}

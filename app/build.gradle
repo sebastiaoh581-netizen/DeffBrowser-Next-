@@ -1,18 +1,44 @@
-plugins {
-    id 'com.android.application'
-    id 'org.jetbrains.kotlin.android'
-}
+plugins { id 'com.android.application' }
+
+// Android Gradle Plugin does not support ABI split APK outputs and an App Bundle
+// in the same build invocation. AAB already performs device-specific delivery.
+def requestedTasks = gradle.startParameter.taskNames.collect { it.toLowerCase() }
+def buildingAppBundle = requestedTasks.any { it.contains('bundle') }
 
 android {
-    namespace 'com.deff.browser'
-    compileSdk 35
+    namespace 'com.deff.browsera'
+    compileSdk 37
+    compileSdkMinor 2
 
     defaultConfig {
-        applicationId 'com.deff.browser'
-        minSdk 23
+        applicationId 'com.deff.browsera'
+        minSdk 26
         targetSdk 35
-        versionCode 9
-        versionName '2.1.2'
+        versionCode 12
+        versionName '1.2.0'
+    }
+
+    // Keep ABI-specific APKs for APK-only builds. When a bundle task is
+    // requested, disable APK splits: bundleRelease already creates optimized
+    // device-specific APK sets and AGP rejects both outputs in one invocation.
+    splits {
+        abi {
+            enable !buildingAppBundle
+            reset()
+            include 'arm64-v8a', 'armeabi-v7a'
+            universalApk false
+        }
+    }
+
+    buildTypes {
+        debug {
+            minifyEnabled false
+        }
+        release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
     }
 
     compileOptions {
@@ -20,12 +46,12 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
 
-    kotlinOptions {
-        jvmTarget = '17'
+    packaging {
+        jniLibs {
+            useLegacyPackaging = false
+        }
     }
 }
-
-
 dependencies {
-    implementation 'androidx.core:core:1.15.0'
+    implementation project(':features:browser')
 }
