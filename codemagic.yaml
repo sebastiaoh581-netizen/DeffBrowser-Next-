@@ -1,15 +1,19 @@
 workflows:
   deff-browser-android:
-    name: Deff Browser - Clean Rebuild
-    max_build_duration: 30
+    name: Deff Browser A - Android Build
+    max_build_duration: 40
     instance_type: mac_mini_m2
     environment:
       java: 17
     scripts:
-      - name: Build debug APK
+      - name: Build, test and package
         script: |
           chmod +x ./gradlew
-          ./gradlew assembleDebug
+          # ARM64 is enforced by ndk.abiFilters for every build variant.
+          # Run unit tests for both variants, then package Debug APK and Release AAB.
+          ./gradlew clean testDebugUnitTest testReleaseUnitTest assembleDebug --stacktrace
+          ./gradlew bundleRelease --stacktrace
     artifacts:
       - app/build/outputs/apk/debug/*.apk
       - app/build/outputs/apk/debug/output-metadata.json
+      - app/build/outputs/bundle/release/*.aab
