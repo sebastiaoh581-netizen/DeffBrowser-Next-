@@ -1,18 +1,32 @@
-plugins {
-    id 'com.android.application'
-    id 'org.jetbrains.kotlin.android'
-}
+plugins { id 'com.android.application' }
 
 android {
-    namespace 'com.deff.browser'
-    compileSdk 35
+    namespace 'com.deff.browsera'
+    compileSdk 37
+    compileSdkMinor 2
 
     defaultConfig {
-        applicationId 'com.deff.browser'
-        minSdk 23
+        applicationId 'com.deff.browsera'
+        minSdk 26
         targetSdk 35
-        versionCode 9
-        versionName '2.1.2'
+        versionCode 19
+        versionName '1.4.4'
+
+        // Deff Browser A is distributed only for 64-bit ARM Android devices.
+        ndk { abiFilters 'arm64-v8a' }
+    }
+
+    // Only ARM64 devices are supported. This filter applies to APK and AAB builds.
+
+    buildTypes {
+        debug {
+            minifyEnabled false
+        }
+        release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
     }
 
     compileOptions {
@@ -20,12 +34,12 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
 
-    kotlinOptions {
-        jvmTarget = '17'
+    packaging {
+        jniLibs {
+            useLegacyPackaging = false
+        }
     }
 }
-
-
 dependencies {
-    implementation 'androidx.core:core:1.15.0'
+    implementation project(':features:browser')
 }
