@@ -1,6 +1,6 @@
 workflows:
   deff-browser-android:
-    name: Deff Browser - Clean Rebuild
+    name: Deff Browser A - Android Build
     max_build_duration: 30
     instance_type: mac_mini_m2
     environment:
@@ -9,7 +9,9 @@ workflows:
       - name: Build debug APK
         script: |
           chmod +x ./gradlew
-          ./gradlew assembleDebug
+          # Remove obsolete package left by older repository revisions; current namespace is com.deff.browsera.
+          rm -rf app/src/main/java/com/deff/browser
+          ./gradlew clean assembleDebug
     artifacts:
       - app/build/outputs/apk/debug/*.apk
       - app/build/outputs/apk/debug/output-metadata.json
