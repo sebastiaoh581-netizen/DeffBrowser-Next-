@@ -1,18 +1,37 @@
-plugins {
-    id 'com.android.application'
-    id 'org.jetbrains.kotlin.android'
-}
-
+plugins { id 'com.android.application' }
 android {
-    namespace 'com.deff.browser'
-    compileSdk 35
+    namespace 'com.deff.browsera'
+    compileSdk 37
+    compileSdkMinor 2
 
     defaultConfig {
-        applicationId 'com.deff.browser'
-        minSdk 23
+        applicationId 'com.deff.browsera'
+        minSdk 26
         targetSdk 35
-        versionCode 9
-        versionName '2.1.2'
+        versionCode 12
+        versionName '1.2.0'
+    }
+
+    // Produces one APK per supported phone ABI instead of bundling every native
+    // GeckoView architecture into a single, very large APK.
+    splits {
+        abi {
+            enable true
+            reset()
+            include 'arm64-v8a', 'armeabi-v7a'
+            universalApk false
+        }
+    }
+
+    buildTypes {
+        debug {
+            minifyEnabled false
+        }
+        release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
     }
 
     compileOptions {
@@ -20,12 +39,12 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
 
-    kotlinOptions {
-        jvmTarget = '17'
+    packaging {
+        jniLibs {
+            useLegacyPackaging = false
+        }
     }
 }
-
-
 dependencies {
-    implementation 'androidx.core:core:1.15.0'
+    implementation project(':features:browser')
 }
