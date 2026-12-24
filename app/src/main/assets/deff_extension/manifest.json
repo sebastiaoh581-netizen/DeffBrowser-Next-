@@ -1,0 +1,31 @@
+{
+  "manifest_version": 2,
+  "name": "Deff Browser A — Page Bridge and Protection",
+  "version": "1.0.0",
+  "description": "Bridge nativa para deteção de multimédia, modo de leitura e bloqueio de publicidade no GeckoView.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "deff-browsera@deff.local",
+      "strict_min_version": "120.0"
+    }
+  },
+  "permissions": [
+    "geckoViewAddons",
+    "nativeMessagingFromContent",
+    "webRequest",
+    "webRequestBlocking",
+    "<all_urls>"
+  ],
+  "background": {
+    "scripts": ["background.js"],
+    "persistent": true
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "run_at": "document_idle",
+      "all_frames": false
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+plugins { id 'com.android.library' }
+android {
+ namespace 'com.deff.browsera.core.browserengine'
+ compileSdk 37
+ compileSdkMinor 2
+ defaultConfig { minSdk 23; testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner' }
+ compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+ testOptions { unitTests.returnDefaultValues = true }
+}
+dependencies { testImplementation 'junit:junit:4.13.2'; api 'org.mozilla.geckoview:geckoview:162.0.20261214154921' }

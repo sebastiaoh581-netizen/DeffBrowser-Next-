@@ -1,41 +1,58 @@
-# Deff Browser 2.1.0
+# Deff Browser A 1.1.0
 
-Navegador Android nativo em Kotlin e WebView, evoluído a partir da base 2.0.1.
+Navegador Android nativo em Kotlin com motor **Mozilla GeckoView**. Todos os separadores normais utilizam uma `GeckoSession` própria; o modo privado utiliza uma sessão com `usePrivateMode(true)` no runtime único do processo.
 
 ## Funcionalidades
 
 - Interface escura, pesquisa/endereço, barra superior ou inferior e indicador de carregamento.
-- Página inicial, atalhos, separadores, histórico persistente e favoritos.
-- Captura de multimédia detetável pela página, com filtros e pré-visualização.
-- Transferências HTTP/HTTPS geridas pela aplicação, com progresso, cancelamento, pausa e retoma por HTTP Range quando o servidor suporta intervalos.
-- Persistência dos registos e dos ficheiros parciais; após reiniciar a aplicação, tarefas interrompidas são recuperadas em pausa.
-- Se o servidor não aceitar Range, a retoma reinicia o ficheiro desde o início em vez de anexar dados incorretos.
-- Captura HLS VOD não encriptado: seleciona a variante de maior largura de banda numa playlist master simples, descarrega segmentos e concatena TS ou fMP4 com segmento de inicialização.
-- Proteções contra pop-ups, filtro de domínios publicitários/rastreadores e domínios personalizados.
-- Desativação de JavaScript por domínio, ajuste de texto, modo de leitura, tradução, pesquisa de imagens e pesquisa por voz.
+- Página inicial, atalhos, separadores GeckoView, histórico persistente e favoritos.
+- Navegação HTTP/HTTPS, voltar/avançar, recarregar e suporte a novas janelas conforme a definição de pop-ups.
+- Proteção de navegação: redirecionamentos automáticos entre domínios pedem autorização; ligações explicitamente acionadas pelo utilizador continuam permitidas.
+- Proteção anti-rastreio do GeckoView e extensão local para bloquear pedidos a domínios publicitários/rastreadores conhecidos e domínios personalizados. O filtro não é universal.
+- Deteção de URLs de imagens, áudio, vídeo e manifestos HLS/DASH expostos pelo documento/rede, através de uma WebExtension local.
+- Modo de leitura baseado no conteúdo textual da página e ajuste de zoom.
+- Transferências HTTP/HTTPS com progresso, pausa, retoma por `Range` quando o servidor a confirma corretamente e cancelamento.
+- Captura HLS VOD não encriptado e simples; os formatos não suportados são recusados.
+- Modo privado GeckoView com `usePrivateMode(true)`, tracking protection e encerramento da sessão privada ao sair.
 
 ## Limitações importantes
 
-- A pausa/retoma aplica-se às transferências HTTP/HTTPS geridas pelo gestor interno. A retoma depende de o servidor suportar `Range` e confirmar `206 Partial Content`/`Content-Range`; caso contrário, o download reinicia do início.
-- A captura HLS aceita VOD não encriptado e segmentos TS ou fMP4 simples. Não processa DRM, chaves de encriptação, live, byte ranges, descontinuidades, nem faixas de áudio/vídeo separadas. Esses casos são recusados, sem tentativa de contornar proteções.
-- A captura HLS ainda é executada como operação própria e não tem pausa/retoma por segmento no gestor de transferências.
-- A captura de multimédia depende de URLs expostos pela página/WebView; não garante acesso a `blob:`, DRM ou conteúdo que o site não disponibiliza.
-- O modo de leitura é uma extração simplificada. A tradução e pesquisa de imagens dependem de serviços externos.
-- O bloqueio JavaScript por domínio pode impedir o funcionamento de sites. O filtro publicitário não é universal.
-- Não existe isolamento completo de perfis/cookies para navegação privada; por isso, não é anunciado um modo privado isolado.
+- A deteção multimédia identifica URLs expostos pelo site; não torna acessíveis conteúdos `blob:` não resolvidos, conteúdo protegido por DRM, paywalls, autenticação ou controlos de acesso.
+- HLS VOD só é transferido quando o manifesto e os segmentos passam as validações suportadas pelo gestor. DRM, chaves, live, byte ranges, descontinuidades e faixas separadas são recusados.
+- Manifestos DASH (`.mpd`) são identificados, mas a transferência/reconstrução DASH ainda não está implementada.
+- As transferências do gestor interno usam HTTP direto e não reutilizam cookies privados/de sessão Gecko. Recursos que dependam de autenticação podem falhar; o navegador não tenta contornar esses controlos.
+- O bloqueio de anúncios atua sobre domínios conhecidos e listas locais; não garante remover todos os anúncios nem todos os mecanismos de rastreio.
+- O modo privado usa `usePrivateMode(true)` e não grava histórico da sessão; ao fechar, a sessão é encerrada. Não oculta a atividade perante sites visitados, rede ou fornecedor de Internet.
+- A tradução e a pesquisa de imagens dependem de serviços externos.
 
 ## Ambiente de compilação
 
-- Android Gradle Plugin 8.7.3
-- Kotlin 2.0.21
-- Gradle 8.9
-- Java 17, compileSdk 35, minSdk 23, targetSdk 35
-- AndroidX Core 1.15.0 (FileProvider para abrir ficheiros guardados)
-- applicationId: `com.deff.browser`
+- Android Gradle Plugin 9.4.1 (Kotlin integrado)
+- Kotlin Gradle Plugin 2.5.0, alinhado à faixa de compatibilidade do AGP 9.4.1
+- Gradle Wrapper 9.6.0
+- Java 17, compileSdk 37.2 (API minor 2), minSdk 23, targetSdk 35
+- AndroidX Core 1.15.0
+- GeckoView `org.mozilla.geckoview:geckoview:162.0.20261214154921`
+- Application ID: `com.deff.browsera`
 
-Compilar com `./gradlew assembleDebug` num ambiente com Android SDK 35 e acesso aos repositórios Maven/Google.
+O repositório Maven oficial da Mozilla está configurado em `settings.gradle`. Compilar com `./gradlew assembleDebug` num ambiente com Android SDK API 37.2, Java 17 e acesso à rede para descarregar Gradle e as dependências. O `targetSdk` permanece em 35 intencionalmente: a atualização do SDK de compilação não ativa, por si só, novas mudanças de comportamento em execução.
+
+## Integração GeckoView
+
+A WebExtension local está em `app/src/main/assets/deff_extension/`. É utilizada para a comunicação nativa com os documentos, deteção multimédia, modo de leitura, zoom e filtro de pedidos. Ver `MIGRACAO-GECKOVIEW-PRIVACIDADE.md`.
+
+## Compatibilidade Kotlin/GeckoView
+
+O `build.gradle` de raiz declara `org.jetbrains.kotlin:kotlin-gradle-plugin:2.5.0` no `buildscript`. O conjunto AGP 9.4.1 + Gradle 9.6.0 + KGP 2.5.0 suporta a configuração API 37.2 exigida pelo GeckoView 162. Não aplicar `org.jetbrains.kotlin.android` separadamente, pois o AGP 9 já fornece Kotlin integrado.
+
+## Auditoria de código v6
+
+Consulte `RELATORIO-AUDITORIA-CODIGOS-v6.md` para a revisão de todos os módulos, correção da retoma HTTP 206, testes estáticos e limitações ainda por validar.
+
+## Estado de validação
+
+O ZIP é verificado e os ficheiros Kotlin/Gradle/Manifest foram revistos estaticamente. A compilação Android e os testes no dispositivo não foram executados neste ambiente por indisponibilidade do download do Gradle e ausência de Android SDK. Não se declara a APK como validada.
 
 
-## Deff Browser 2.1.2 — HLS no gestor
-
-A captura HLS VOD suportada usa agora o mesmo gestor persistente das transferências normais, com pausa, retoma por segmento (HTTP Range), cancelamento, recuperação e junção ordenada. Consulte `RELATORIO-HLS-2.1.2.md` para formatos suportados, limitações e validação. A compilação Android e os testes em dispositivo ainda têm de ser executados.
+## Arquitetura modular
+Consulte `ARQUITETURA-MODULAR-v1.1.md` para módulos, responsabilidades e limites atuais.
