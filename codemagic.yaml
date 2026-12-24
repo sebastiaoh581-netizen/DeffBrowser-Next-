@@ -1,15 +1,51 @@
 workflows:
   deff-browser-android:
-    name: Deff Browser - Clean Rebuild
-    max_build_duration: 30
+    name: Deff Browser A - Android Build
+    max_build_duration: 40
     instance_type: mac_mini_m2
     environment:
       java: 17
     scripts:
-      - name: Build debug APK
+      - name: Build, test and package
         script: |
+          set -Eeuo pipefail
+          trap 'status=$?; echo "ERROR: Codemagic build script stopped at line ${LINENO} (exit ${status})."; exit "${status}"' ERR
+
           chmod +x ./gradlew
-          ./gradlew assembleDebug
+
+          echo "=== STEP 1/6: Java toolchain ==="
+          java -version
+
+          echo "=== STEP 2/6: Gradle wrapper ==="
+          ./gradlew --version
+
+          # AGP 9.5.3 supplies built-in Kotlin compilation (KGP 2.2.10). The previous grep-based
+          # migration guard was removed: scanning arbitrary Gradle text can flag
+          # comments or documentation and stop a valid build before Gradle runs.
+          # Actual plugin configuration errors are reported by Gradle itself.
+          echo "Expected Android Gradle Plugin: 9.5.3"
+          echo "Expected Gradle Wrapper: 9.6.0"
+
+          echo "=== STEP 3/6: Clean ==="
+          ./gradlew --no-daemon --stacktrace clean
+
+          echo "=== STEP 4/6: Kotlin runtime dependency insight ==="
+          ./gradlew --no-daemon --stacktrace :features:downloads:dependencyInsight \
+            --dependency kotlin-stdlib \
+            --configuration debugCompileClasspath
+
+          # This project defines Android unit tests for the Debug variant only.
+          # Do not request testReleaseUnitTest: that task is not configured here.
+          echo "=== STEP 5/6: Debug unit tests ==="
+          ./gradlew --no-daemon --stacktrace testDebugUnitTest
+
+          # ARM64 is enforced by ndk.abiFilters in app/build.gradle.
+          echo "=== STEP 6/6: Android packages ==="
+          ./gradlew --no-daemon --stacktrace assembleDebug
+          ./gradlew --no-daemon --stacktrace bundleRelease
+
+          echo "=== BUILD SCRIPT COMPLETED ==="
     artifacts:
       - app/build/outputs/apk/debug/*.apk
       - app/build/outputs/apk/debug/output-metadata.json
+      - app/build/outputs/bundle/release/*.aab
