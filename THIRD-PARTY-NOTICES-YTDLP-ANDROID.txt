@@ -1,0 +1,57 @@
+================================================================================
+THIRD-PARTY NOTICES — DEFF LINK / yt-dlp-android 2.0.2 (FREE)
+================================================================================
+
+Android wrapper repository:
+https://github.com/ffmpegkit-maintained/yt-dlp-android
+Maven coordinate: dev.ffmpegkit-maintained:yt-dlp-android:2.0.2
+Wrapper license: MIT (see LICENSE-YTDLP-ANDROID-MIT.txt).
+
+YT-DLP
+Copyright (c) 2021-2026 yt-dlp contributors.
+Licensed under the Unlicense (public domain dedication).
+https://github.com/yt-dlp/yt-dlp
+
+CHAQUOPY
+Copyright (c) 2017-2026 Chaquo Ltd.
+Licensed under the MIT License.
+https://github.com/chaquo/chaquopy
+
+PYTHON
+Copyright (c) 2001-2026 Python Software Foundation.
+Licensed under the PSF License (BSD-like, permissive).
+
+OPENSSL
+Copyright (c) 1998-2026 The OpenSSL Project.
+Licensed under the Apache License 2.0.
+
+SQLITE
+SQLite is in the public domain. https://sqlite.org
+
+BZIP2
+Copyright (c) 1996-2019 Julian R Seward.
+Licensed under the bzip2 BSD-style license.
+
+XZ UTILS / LIBLZMA
+liblzma is in the public domain (XZ Utils; 0BSD for later releases).
+https://tukaani.org/xz/
+
+ZLIB
+Copyright (c) 1995-2026 Jean-loup Gailly and Mark Adler.
+Licensed under the zlib License. https://zlib.net
+
+CERTIFI
+Copyright (c) 2026 Kenneth Reitz.
+Licensed under the Mozilla Public License 2.0.
+https://github.com/certifi/python-certifi
+
+LLVM LIBC++
+Copyright (c) 2009-2026 the LLVM Project contributors.
+Licensed under the Apache License 2.0 with LLVM Exceptions.
+https://libcxx.llvm.org
+
+TERMS OF USE NOTICE
+This tool is intended for media the user owns, has permission to download, or is otherwise legally entitled to save. Platform terms and applicable copyright rules still apply. DRM-protected content and access-control circumvention are out of scope.
+
+The upstream wrapper's own third-party notice is included in the AAR assets and can be opened at runtime from the library asset named THIRD-PARTY-NOTICES.txt.
+================================================================================
