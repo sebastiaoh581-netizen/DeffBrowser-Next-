@@ -1,41 +1,93 @@
-# Deff Browser 2.1.0
+# Deff Browser A 1.4.0
 
-Navegador Android nativo em Kotlin e WebView, evoluído a partir da base 2.0.1.
+Navegador Android nativo em Kotlin, com páginas executadas pelo **Android System WebView (Chromium)**. O APK não incorpora uma distribuição Chromium independente: utiliza o fornecedor WebView instalado e atualizado no dispositivo.
 
-## Funcionalidades
+## Funcionalidades desta revisão
 
-- Interface escura, pesquisa/endereço, barra superior ou inferior e indicador de carregamento.
-- Página inicial, atalhos, separadores, histórico persistente e favoritos.
-- Captura de multimédia detetável pela página, com filtros e pré-visualização.
-- Transferências HTTP/HTTPS geridas pela aplicação, com progresso, cancelamento, pausa e retoma por HTTP Range quando o servidor suporta intervalos.
-- Persistência dos registos e dos ficheiros parciais; após reiniciar a aplicação, tarefas interrompidas são recuperadas em pausa.
-- Se o servidor não aceitar Range, a retoma reinicia o ficheiro desde o início em vez de anexar dados incorretos.
-- Captura HLS VOD não encriptado: seleciona a variante de maior largura de banda numa playlist master simples, descarrega segmentos e concatena TS ou fMP4 com segmento de inicialização.
-- Proteções contra pop-ups, filtro de domínios publicitários/rastreadores e domínios personalizados.
-- Desativação de JavaScript por domínio, ajuste de texto, modo de leitura, tradução, pesquisa de imagens e pesquisa por voz.
+### Navegador e interface
+- Navegação HTTP/HTTPS, separadores individuais, voltar/avançar, recarregar e pesquisa/endereço.
+- Página inicial com pesquisa, atalhos e ações rápidas para Downloads, Ficheiros, Separadores e Capturas.
+- Interface inicial sem contornos decorativos nos atalhos e no campo de pesquisa.
+- Temas Escuro, Preto AMOLED, Azul e Claro, guardados nas preferências.
+- Proteção de navegação, bloqueio de pop-ups, Safe Browsing, mixed content bloqueado e acesso a ficheiros locais desativado no WebView.
+- Deteção de recursos multimédia via DOM/Resource Timing; modo de leitura sem ponte JavaScript nativa exposta à página.
+- Links `magnet:` são interceptados pelo navegador; antes de iniciar, o Deff pede confirmação e explica a exposição do IP em P2P.
 
-## Limitações importantes
+### Gestor HTTP/HTTPS
+- Fila persistente com até três tarefas de transferência simultâneas.
+- **Segmentação paralela de um ficheiro:** ficheiros com pelo menos 4 MiB podem ser divididos em 2–4 intervalos HTTP Range, com até quatro workers de intervalo partilhados globalmente.
+- A segmentação só é ativada após validar `206 Partial Content`, `Content-Range`, tamanho total e um validador `ETag` forte ou `Last-Modified`.
+- Cada intervalo tem ficheiro parcial próprio e metadados do validador; a retoma verifica que o recurso continua a ser o mesmo antes de reutilizar as partes.
+- As partes são montadas na ordem correta e o ficheiro final só é promovido depois de validar o tamanho completo.
+- Se o servidor não suportar Range de forma fiável, não indicar o tamanho ou não fornecer validador, o gestor recua para uma ligação normal.
+- Pausa, retoma, cancelamento e persistência de estado.
+- Cookies, User-Agent e Referer do WebView encaminhados para downloads iniciados por páginas.
+- HLS VOD simples, não encriptado, continua sequencial e com validações.
 
-- A pausa/retoma aplica-se às transferências HTTP/HTTPS geridas pelo gestor interno. A retoma depende de o servidor suportar `Range` e confirmar `206 Partial Content`/`Content-Range`; caso contrário, o download reinicia do início.
-- A captura HLS aceita VOD não encriptado e segmentos TS ou fMP4 simples. Não processa DRM, chaves de encriptação, live, byte ranges, descontinuidades, nem faixas de áudio/vídeo separadas. Esses casos são recusados, sem tentativa de contornar proteções.
-- A captura HLS ainda é executada como operação própria e não tem pausa/retoma por segmento no gestor de transferências.
-- A captura de multimédia depende de URLs expostos pela página/WebView; não garante acesso a `blob:`, DRM ou conteúdo que o site não disponibiliza.
-- O modo de leitura é uma extração simplificada. A tradução e pesquisa de imagens dependem de serviços externos.
-- O bloqueio JavaScript por domínio pode impedir o funcionamento de sites. O filtro publicitário não é universal.
-- Não existe isolamento completo de perfis/cookies para navegação privada; por isso, não é anunciado um modo privado isolado.
+### aria2 / BitTorrent
+- Integração JNI de **aria2 1.37.0** através de `aria2-kmp`.
+- Adição de links `magnet:` por colagem no endereço, toque num link numa página ou ação no ecrã Transferências.
+- Importação de ficheiros `.torrent` através do seletor seguro do Android (SAF), com limite de 10 MiB por ficheiro de metadados.
+- Fila, estado, progresso, velocidade, número de pares, pausa, retoma e cancelamento.
+- DHT e Local Peer Discovery ativados; limite de 50 pares; `seed-time=0` para não continuar a semear após conclusão.
+- O estado aria2 usa `save-session`/`input-file` com gravação periódica.
+- **Limitação importante:** a compilação Android ARM64 publicada deste binding não tem backend TLS. Por isso, aria2 é usado para BitTorrent/magnet; os downloads de navegador HTTP/HTTPS continuam no gestor Kotlin, incluindo segmentação Range. Rastreadores `https://` não são suportados por esta compilação; DHT e trackers UDP/HTTP podem ser usados quando disponíveis. Não encaminhar downloads HTTPS para este aria2 ARM64.
+- BitTorrent é P2P: outros pares podem ver o endereço IP público durante a transferência. Usar apenas conteúdos que exista autorização para obter ou partilhar.
+
+### Serviço e ficheiros
+- Serviço foreground `dataSync` com notificação e wake lock temporizado enquanto existem transferências HTTP ou BitTorrent ativas.
+- Explorador de ficheiros com categorias, abertura via FileProvider e acesso a pastas/documentos via SAF.
+- Modo privado em processo separado (`:private`), com `WebView.setDataDirectorySuffix("deff_private")` em Android 9+.
 
 ## Ambiente de compilação
 
-- Android Gradle Plugin 8.7.3
-- Kotlin 2.0.21
-- Gradle 8.9
-- Java 17, compileSdk 35, minSdk 23, targetSdk 35
-- AndroidX Core 1.15.0 (FileProvider para abrir ficheiros guardados)
-- applicationId: `com.deff.browser`
+- Android Gradle Plugin 9.4.1
+- Gradle Wrapper 9.6.0
+- Kotlin Gradle Plugin 2.5.0 (o binding aria2 foi compilado com Kotlin 2.4.21; KGP 2.5.0 lê esse metadata)
+- Java 17; compileSdk 37.2; minSdk 26; targetSdk 35
+- AndroidX Core 1.15.0
+- Application ID: `com.deff.browsera`
+- Apenas `arm64-v8a` através de `ndk.abiFilters`; as restantes ABIs do AAR aria2 devem ser filtradas na aplicação final.
 
-Compilar com `./gradlew assembleDebug` num ambiente com Android SDK 35 e acesso aos repositórios Maven/Google.
+## Compilar no Codemagic
+
+Executar num ambiente com Android SDK 37.2 e Java 17:
+
+```bash
+./gradlew clean testDebugUnitTest assembleDebug --stacktrace
+./gradlew bundleRelease --stacktrace
+```
+
+Depois confirmar que APK/AAB contêm apenas `arm64-v8a`, instalar num dispositivo ARM64 Android 12+, testar navegação, download HTTP segmentado, fallback sem Range, pausa/retoma, magnet, `.torrent`, pausa BitTorrent, modo privado e SAF.
+
+**Estado de validação:** a lógica de segmentação foi testada localmente com um servidor HTTP de teste (retoma de uma parte parcial e montagem ordenada passaram). O projeto Android completo ainda não foi compilado nesta sessão: não existe Android SDK/`android.jar` no ambiente e o Wrapper depende de transferência de Gradle. O primeiro build Codemagic é obrigatório antes de considerar a versão pronta para instalação.
+
+## Licenças de terceiros
+
+A integração aria2 está licenciada sob GPL-2.0-or-later. Consultar `THIRD_PARTY_NOTICES.md` e `COPYING-ARIA2-GPL-2.0.txt`. Antes de distribuir APK/AAB, rever e cumprir os requisitos GPL de código-fonte correspondente, avisos e redistribuição.
+
+## Arquitetura
+
+- `core:browser-engine`: `BrowserTab`, adaptador Android WebView/Chromium.
+- `features:downloads`: gestor HTTP/HTTPS segmentado, motor aria2 BitTorrent, persistência e serviço foreground.
+- `features:privacy`: Activity privada isolada.
+- `engines:media`: classificação e encaminhamento multimédia.
+- `engines:security`: políticas de navegação.
+- `engines:adblock`: bloqueio de hosts.
+
+O relatório detalhado desta revisão está em `RELATORIO-V1.4.0.md`; o plano atualizado está em `PLANO-ARQUITETURA-DOWNLOADS-v1.4.md`.
 
 
-## Deff Browser 2.1.2 — HLS no gestor
+## v1.4.7 — melhorias do gestor de transferências
 
-A captura HLS VOD suportada usa agora o mesmo gestor persistente das transferências normais, com pausa, retoma por segmento (HTTP Range), cancelamento, recuperação e junção ordenada. Consulte `RELATORIO-HLS-2.1.2.md` para formatos suportados, limitações e validação. A compilação Android e os testes em dispositivo ainda têm de ser executados.
+- Até quatro segmentos HTTP paralelos por ficheiro, com pool global dimensionado para três tarefas HTTP simultâneas.
+- Retentativas automáticas com espera progressiva para falhas transitórias de rede e respostas HTTP 408, 429 e 5xx.
+- Checkpoints paralelos vinculados ao URL, tamanho, validador HTTP e quantidade de segmentos, evitando reutilização de partes incompatíveis.
+- Retoma por segmento preservada após interrupções; respostas HTTP ou intervalos inconsistentes continuam a falhar de forma segura.
+- Mantidos aria2/BitTorrent (magnet e .torrent), HLS e ABI arm64-v8a.
+
+
+## v1.4.9 — correção do controlo pré-build
+- Corrigido falso positivo na verificação de migração Kotlin do Codemagic: o comentário explicativo no `build.gradle` já não contém a assinatura pesquisada pelo controlo.
+- Mantida a verificação que bloqueia referências residuais ao plugin Kotlin Android nos scripts Gradle.
+- Versão Android atualizada para 1.4.9 (versionCode 23).
