@@ -1,15 +1,16 @@
 workflows:
-  deff-browser-android:
-    name: Deff Browser - Clean Rebuild
-    max_build_duration: 30
-    instance_type: mac_mini_m2
+  android-workflow:
+    name: DEFFTeste Android APK
+    max_build_duration: 60
+    instance_type: linux_x2
     environment:
       java: 17
     scripts:
-      - name: Build debug APK
-        script: |
-          chmod +x ./gradlew
-          ./gradlew assembleDebug
+      - name: Confirmar ambiente Gradle
+        script: gradle --version
+      - name: Gerar wrapper Gradle compatível
+        script: gradle wrapper --gradle-version 8.7
+      - name: Compilar APK de depuração
+        script: ./gradlew assembleDebug
     artifacts:
       - app/build/outputs/apk/debug/*.apk
-      - app/build/outputs/apk/debug/output-metadata.json
