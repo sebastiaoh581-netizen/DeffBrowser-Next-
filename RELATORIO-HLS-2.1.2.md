@@ -1,3 +1,5 @@
+> Nota histórica: este relatório descreve a versão anterior à migração completa para GeckoView; não descreve a arquitetura atual do Deff Browser A.
+
 # Deff Browser 2.1.2 — Integração HLS no gestor de transferências
 
 ## Alterações desta versão
