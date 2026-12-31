@@ -1,0 +1,31 @@
+plugins {
+    id 'com.android.library'
+}
+android {
+ namespace 'com.deff.browsera.features.downloads'
+ compileSdk 37
+ compileSdkMinor 2
+ defaultConfig { minSdk 26; testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner' }
+ compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+ testOptions { unitTests.returnDefaultValues = true }
+}
+dependencies {
+    implementation 'cn.enaium.aria2:aria2-kmp-android:1.0.0-fixed.1.37.0'
+
+    // Downpour: persistent, segmented HTTP transfers with foreground-service recovery.
+    implementation 'io.github.alirezajavan:downpour:0.13.0'
+
+    // Ketch: finite DASH stream downloads and segmented transfer engine.
+    implementation 'com.linroid.ketch:core-android:0.10.5'
+    implementation 'com.linroid.ketch:ktor-android:0.10.5'
+    implementation 'com.linroid.ketch:sqlite-android:0.10.5'
+    implementation 'com.linroid.ketch:dash-android:0.10.5'
+
+    testImplementation 'junit:junit:4.13.2'
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
+    }
+}

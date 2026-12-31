@@ -1,0 +1,22 @@
+DEFF BROWSER A — NOTAS DA INTEGRAÇÃO DE TRANSFERÊNCIAS
+Data: 2026-12-31
+
+ALTERAÇÕES
+1. Adicionado ExternalTransferRegistry para persistir o estado observacional das tarefas externas.
+2. DownpourTransferEngine regista tarefas na fila, progresso, conclusão, falha e cancelamento.
+3. KetchDashTransferEngine regista início e estado terminal das tarefas DASH.
+4. DownloadKeepAliveService consulta o índice persistido de tarefas externas ao decidir se deve manter o serviço ativo.
+5. MainActivity apresenta os registos externos no ecrã comum de Transferências, com barra de progresso quando há percentagem disponível.
+6. A ação de limpar registos concluídos/falhados também limpa os registos externos terminados.
+
+LIMITAÇÕES CONHECIDAS
+- Não foram adicionados controlos unificados de pausa/retoma/cancelamento para Downpour e Ketch: os adaptadores atuais não expõem essas operações de forma confirmada.
+- O registo externo é um índice de estado para a interface; não substitui a base de dados interna dos motores.
+- A reconciliação de tarefas interrompidas após encerramento forçado do processo ainda precisa de validação com os próprios motores.
+- Não foi possível compilar: o Gradle Wrapper tentou obter Gradle 9.6.0 em services.gradle.org, mas o ambiente devolveu UnknownHostException. Não havia Android SDK configurado.
+- Nenhum APK foi produzido e nenhum teste Gradle foi executado.
+
+SEGURANÇA E INTEGRIDADE
+- O ZIP de origem não foi alterado.
+- As alterações foram aplicadas apenas à cópia extraída de trabalho.
+- Não foram adicionados bypasses de DRM, autenticação ou restrições de acesso.
